@@ -1,0 +1,15 @@
+{
+  "name": "tern-emojis",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "luau-web": "1.5.1",
+    "typescript": "^5.7.0"
+  }
+}

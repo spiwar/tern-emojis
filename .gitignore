@@ -1,0 +1,12 @@
+node_modules/
+__pycache__/
+NVIDIA Corporation/
+/emojis/
+/starter/
+/emojis.json
+*.webp
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.svg

@@ -1,0 +1,4 @@
+* text=auto
+shims/* text eol=lf
+src/adapter-shims/*/* text eol=lf
+*.cmd text eol=crlf

@@ -1,0 +1,5 @@
+size 1150 680
+plugins run plugin.tern-emojis.open
+plugins expect "Copy folder path"
+wait 400
+shot picker

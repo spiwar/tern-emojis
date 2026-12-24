@@ -1,0 +1,184 @@
+import {closeSync,constants,fstatSync,openSync,readFileSync,readSync,readdirSync,realpathSync,statSync} from 'node:fs'
+import {extname,isAbsolute,join,relative,sep,win32} from 'node:path'
+
+type Emoji={name:string;path:string;meaning?:string}
+export type EmojiPack=ReadonlyMap<string,Emoji>
+
+const shortcode=/^[a-z0-9_-]{2,32}$/
+const image=/\.(?:webp|png|svg|jpe?g|gif)$/i
+const maxImageBytes=512*1024
+const maxTagBytes=1024*1024
+const images=new WeakMap<Emoji,{root:string;src?:string|null}>()
+
+function packFile(root:string,file:string){
+ if(win32.isAbsolute(file)||file.split(/[\\/]/).includes('..')||/[:\p{Cc}]/u.test(file))return
+ try{
+  const path=realpathSync.native(join(root,file))
+  if(/\p{Cc}/u.test(path)||(sep==='/'&&path.includes('\\')))return
+  const local=relative(root,path)
+  if(local&&local!=='..'&&!local.startsWith('..'+sep)&&!isAbsolute(local)&&statSync(path).isFile())return path
+ }catch{}
+}
+
+function readManifest(root:string):Record<string,{file?:unknown;meaning?:unknown;aliases?:unknown}>{
+ const path=packFile(root,'emojis.json')
+ if(path)try{
+  if(statSync(path).size>1048576)return {}
+  const data=JSON.parse(readFileSync(path,'utf8'))
+  if(data&&typeof data==='object'&&!Array.isArray(data))return data
+ }catch{}
+ return {}
+}
+
+export function loadEmojiPack(dir=process.env.TERN_EMOJI_PACK):EmojiPack|undefined{
+ if(!dir||!isAbsolute(dir))return
+ let root:string,files:string[]
+ try{
+  root=realpathSync.native(dir)
+  files=readdirSync(root).sort()
+ }catch{return}
+ const pack=new Map<string,Emoji>()
+ const claimed=new Set<string>()
+ const aliases=new Map<string,Emoji>()
+ for(const [name,item] of Object.entries(readManifest(root))){
+  if(!shortcode.test(name)||typeof item?.file!=='string'||!image.test(item.file))continue
+  const path=packFile(root,item.file)
+  if(!path||!image.test(path))continue
+  const meaning=typeof item.meaning==='string'?item.meaning:undefined
+  const emoji={name,path,meaning}
+  images.set(emoji,{root})
+  pack.set(name,emoji)
+  claimed.add(path)
+  if(Array.isArray(item.aliases))for(const alias of item.aliases){
+   if(typeof alias!=='string'||!shortcode.test(alias))continue
+   // The picker assigns duplicate aliases in sorted shortcode order.
+   const previous=aliases.get(alias)
+   if(!previous||name<previous.name)aliases.set(alias,emoji)
+  }
+ }
+ for(const file of files){
+  if(!image.test(file))continue
+  const name=file.slice(0,-extname(file).length).toLowerCase()
+  if(!shortcode.test(name)||pack.has(name))continue
+  const path=packFile(root,file)
+  if(!path||!image.test(path)||claimed.has(path))continue
+  const emoji={name,path}
+  images.set(emoji,{root})
+  pack.set(name,emoji)
+ }
+ for(const [alias,emoji] of aliases)if(!pack.has(alias))pack.set(alias,emoji)
+ return pack.size?pack:undefined
+}
+
+export function emojiGuidance(pack?:EmojiPack){
+ if(!pack?.size)return ''
+ const entries:string[]=[]
+ for(const [name,emoji] of pack){
+  if(name!==emoji.name)continue
+  const line=emoji.meaning?.replace(/\s+/g,' ').replace(/\p{Cc}/gu,'').trim()??''
+  const characters=Array.from(line)
+  const hint=characters.length>80?characters.slice(0,79).join('')+'…':line
+  entries.push(':'+name+':'+(hint?' ('+hint+')':''))
+  if(entries.length===32)break
+ }
+ return 'Custom chat emojis (use sparingly in prose when the vibe fits): '+entries.join(', ')
+}
+
+function readImage(root:string,path:string){
+ try{
+  if(packFile(root,relative(root,path))!==path)return null
+  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK)
+  try{
+   const file=fstatSync(fd,{bigint:true})
+   if(!file.isFile()||file.size<=0n||file.size>BigInt(maxImageBytes))return null
+   const current=statSync(path,{bigint:true})
+   if(current.dev!==file.dev||current.ino!==file.ino||realpathSync.native(path)!==path)return null
+   const bytes=Buffer.allocUnsafe(Number(file.size))
+   let offset=0
+   while(offset<bytes.length){
+    const count=readSync(fd,bytes,offset,bytes.length-offset,null)
+    if(!count)return null
+    offset+=count
+   }
+   if(fstatSync(fd).size!==bytes.length)return null
+   const ext=extname(path).slice(1).toLowerCase()
+   const mime=ext==='svg'?'svg+xml':ext==='jpg'?'jpeg':ext
+   return `data:image/${mime};base64,${bytes.toString('base64')}`
+  }finally{closeSync(fd)}
+ }catch{return null}
+}
+
+function imageTag(emoji:Emoji,token:string){
+ const entry=images.get(emoji)
+ if(!entry)return
+ if(entry.src===undefined)entry.src=readImage(entry.root,emoji.path)
+ const src=entry.src
+ if(!src)return
+ return `<img src="${src}" width="20" height="20" alt="${token}">`
+}
+
+function linkEnd(text:string,start:number){
+ let depth=1,quote='',first=start
+ while(first<text.length&&/[ \t\r\n]/.test(text[first]))first++
+ for(let i=start;i<text.length;i++){
+  if(text[i]==='\\'){i++;continue}
+  if(quote){
+   if(text[i]===quote)quote=''
+   continue
+  }
+  if(depth===1&&/['"]/.test(text[i])&&/\s/.test(text[i-1]))quote=text[i]
+  else if(text[i]==='<'&&i===first)quote='>'
+  else if(text[i]==='(')depth++
+  else if(text[i]===')'&&!--depth)return i+1
+ }
+ return text.length
+}
+
+const markdownParts=[
+ /^((?:[ \t]*>[ \t]?)*)([ \t]*(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)+)?[ \t]*(`{3,}|~{3,})[^\r\n]*/,
+ /(`+)/,
+ /^ {0,3}\[[^\]\r\n]+\]:[ \t]+[^\r\n]*/,
+ /(?:!?\[(?:\\.|[^\[\]\\\r\n])*)?\](\(|\[[^\]\r\n]*\])/,
+ /<(?<verbatim>[cC][oO][dD][eE]|[pP][rR][eE])\b(?:[^<>"']|"[^"]*"|'[^']*')*>[\s\S]*?<\/\k<verbatim>\s*>/,
+ /<!--[\s\S]*?-->|<\/?[a-zA-Z!?](?:[^<>"']|"[^"]*"|'[^']*')*>/,
+ /\b(?:[a-zA-Z][\w+.-]{0,31}:\/\/|www\.)[^\s<>`]+/,
+ /(?<![\p{L}\p{N}\p{M}_:\\]):([a-z0-9_-]{2,32}):(?![\p{L}\p{N}\p{M}_:])/u,
+].map(part=>part.source).join('|')
+
+export function expandEmojiMarkdown(text:string,pack?:EmojiPack){
+ if(!pack?.size||!text.includes(':'))return text
+ const parts=new RegExp(markdownParts,'gmu')
+ let output='',cursor=0,remaining=maxTagBytes
+ for(let match;match=parts.exec(text);){
+  const [token,quotes,list='',fence,ticks,link,,name]=match
+  if(fence||ticks){
+   let close:RegExp
+   if(fence){
+    const quoteCount=(quotes.match(/>/g)??[]).length
+    const listWidth=list.length
+    const quotePrefix=quoteCount?`(?: {0,3}> ?){${quoteCount}}`:''
+    const maxSpaces=listWidth?listWidth+3:3
+    close=new RegExp(`^${quotePrefix} {0,${maxSpaces}}(\`{3,}|~{3,})[ \\t]*$`,'gm')
+   }else{
+    close=/`+|\r?\n[ \t]*\r?\n/g
+   }
+   close.lastIndex=parts.lastIndex
+   for(let end;end=close.exec(text);){
+    if(fence?end[1].startsWith(fence):end[0]===ticks||end[0].endsWith('\n'))break
+   }
+   if(!close.lastIndex)break
+   parts.lastIndex=close.lastIndex
+  }else if(link==='(')parts.lastIndex=linkEnd(text,parts.lastIndex)
+  else if(name){
+   const emoji=pack.get(name)
+   if(!emoji)continue
+   const tag=imageTag(emoji,token)
+   if(!tag)continue
+   if(tag.length>remaining)break
+   remaining-=tag.length
+   output+=text.slice(cursor,match.index)+tag
+   cursor=parts.lastIndex
+  }
+ }
+ return cursor?output+text.slice(cursor):text
+}

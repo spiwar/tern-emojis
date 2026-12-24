@@ -1,0 +1,14 @@
+schema = 1
+id = "tern-emojis"
+name = "Tern Emojis"
+version = "0.1.0"
+description = "Use your own emoji pack in Tern chats, with or without Tern Orchestration."
+icon = "sparkle"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "picker"
+title = "Emoji picker"
+icon = "sparkle"
+palette = false

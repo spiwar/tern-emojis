@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+export PATH="$TERN_EMOJI_ADAPTER_PATH"
+exec "$TERN_EMOJI_BUN" run "$TERN_EMOJI_ACP" "$TERN_EMOJI_REAL_BUN" "$@"

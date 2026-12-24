@@ -1,0 +1,2 @@
+#!/bin/sh
+exec "${TERN_EMOJI_BUN:-bun}" run "${TERN_EMOJI_LAUNCHER:?missing emoji launcher}" --shim omp "$@"
