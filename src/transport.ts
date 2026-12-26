@@ -36,7 +36,6 @@ export async function runTerminal(argv: string[], env: NodeJS.ProcessEnv, pack: 
     closed = true
     child.stdin.end()
   }
-  // The helper receives length-prefixed input; a zero length introduces a resize.
   const header = Buffer.alloc(4)
   const size = Buffer.alloc(8)
   const stream = new EmojiStream(pack, resize)

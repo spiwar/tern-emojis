@@ -1,0 +1,13 @@
+input.emoji-pack-source {
+	width: 100%;
+	min-width: 0;
+	padding: 7px 9px;
+	color: var(--t1);
+	background: var(--bg-2);
+	border: 1px solid var(--l2);
+	border-radius: 6px;
+}
+
+input.emoji-pack-source:focus {
+	border-color: var(--t2);
+}

@@ -17,7 +17,6 @@ function parse(bytes: Uint8Array) {
   }
 }
 
-// Retain only a possible TSP prefix or an unfinished string, never decode PTY bytes.
 class Framer {
   private pending: Buffer = empty
   private length = 0
@@ -253,7 +252,6 @@ function encode(message: object, prefix: string, suffix: string, limit: number, 
     out.push(Buffer.from(header + json + suffix))
     return
   }
-  // A parameter-shaped segment at the beginning of any chunk would be stripped.
   const body = Buffer.from(json.replaceAll('=', '\\u003d'))
   const chunk = header + 'c=emoji;'
   const capacity = limit - chunk.length - 4 - suffix.length

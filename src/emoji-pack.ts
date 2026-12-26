@@ -51,7 +51,6 @@ export function loadEmojiPack(dir=process.env.TERN_EMOJI_PACK):EmojiPack|undefin
   claimed.add(path)
   if(Array.isArray(item.aliases))for(const alias of item.aliases){
    if(typeof alias!=='string'||!shortcode.test(alias))continue
-   // The picker assigns duplicate aliases in sorted shortcode order.
    const previous=aliases.get(alias)
    if(!previous||name<previous.name)aliases.set(alias,emoji)
   }

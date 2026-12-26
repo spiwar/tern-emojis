@@ -4,7 +4,6 @@ import {delimiter, join} from 'node:path'
 
 const windows = process.platform === 'win32'
 
-// Copilot reads instruction roots at startup, without needing an ACP prompt capability.
 function copilotInstructions(env: NodeJS.ProcessEnv, hint: string) {
   const temp = tmpdir()
   if (temp.includes(',')) {
@@ -23,7 +22,6 @@ function copilotInstructions(env: NodeJS.ProcessEnv, hint: string) {
 function adapterDir(bin: string) {
   const dir = join(import.meta.dir, 'adapter-shims', bin)
   if (!windows) {
-    // Plugin archives may not retain the executable bit.
     const script = join(dir, bin)
     const mode = statSync(script).mode
     if (!(mode & 0o100)) chmodSync(script, mode | 0o100)
@@ -42,7 +40,6 @@ export function configureGuidance(argv: string[], env: NodeJS.ProcessEnv, agent:
     const path = env[pathKeys[0] ?? 'PATH']
     if (!path) return
     const dirs: string[] = []
-    // Tern records the runner at install time; either Node or Bun can run its npm adapters.
     for (const bin of agent === 'agy' ? ['agy'] : ['node', 'bun']) {
       const real = Bun.which(windows ? `${bin}.exe` : bin, {PATH: path})
       if (!real) continue

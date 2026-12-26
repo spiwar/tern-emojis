@@ -1,5 +1,10 @@
 size 1150 680
 plugins run plugin.tern-emojis.open
-plugins expect "Copy folder path"
+plugins expect "Open Emoji Folder"
+plugins expect "Install Emoji Pack"
 wait 400
 shot picker
+click ".sf-button[data-variant=primary]"
+plugins expect "Install and Enable"
+wait 200
+shot install

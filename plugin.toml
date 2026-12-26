@@ -6,6 +6,7 @@ description = "Use your own emoji pack in Tern chats, with or without Tern Orche
 icon = "sparkle"
 host = "host.luau"
 window = "window.luau"
+styles = ["picker.css"]
 
 [[blocks]]
 id = "picker"

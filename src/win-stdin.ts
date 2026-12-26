@@ -1,8 +1,6 @@
 import { dlopen, FFIType, ptr } from 'bun:ffi'
 import { parentPort, Worker, workerData } from 'node:worker_threads'
 
-// Bun's uv_tty reads on Windows throttle large OSC pastes. Keep blocking
-// ReadFile off the proxy thread, and transfer ownership of each chunk.
 if (parentPort && workerData === 'tern-emojis-stdin') {
   const { symbols } = dlopen('kernel32.dll', {
     GetStdHandle: { args: [FFIType.i32], returns: FFIType.ptr },

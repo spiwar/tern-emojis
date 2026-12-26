@@ -17,8 +17,6 @@ function resolveCommand(argv: string[], env: NodeJS.ProcessEnv, shim: boolean) {
   const shims = new Set([pathKey(shimDir)])
   if (env.TERN_ORCH_CLI) shims.add(pathKey(resolve(dirname(env.TERN_ORCH_CLI), '../shims')))
   const clean = (path: string) => path.split(delimiter).filter(entry => !shims.has(pathKey(entry))).join(delimiter)
-  // Both plugins prepend their own `tern` and `omp`. The adapter and all its
-  // descendants must see the real binaries, including on case-insensitive PATHs.
   const keys = windows ? Object.keys(env).filter(key => key.toUpperCase() === 'PATH').sort() : ['PATH']
   const path = clean(env[keys[0]] ?? '')
   for (const key of keys) delete env[key]
@@ -116,7 +114,6 @@ async function launch(args: string[]) {
   }
   const env: NodeJS.ProcessEnv = { ...process.env }
   if (ompArgs) {
-    // PowerShell uses JSON to preserve empty arguments and literal quotes through cmd.exe.
     const encoded = env.TERN_ORCH_OMP_ARGS
     delete env.TERN_ORCH_OMP_ARGS
     let values: unknown
@@ -144,8 +141,6 @@ async function launch(args: string[]) {
   env.TERN_EMOJI_WRAPPED = '1'
   const { agent, effort } = chat
   const cli = env.TERN_ORCH_CLI
-  // The later spawn hook publishes these even when it sees Bun rather than
-  // the original agent. A broker may not have started yet; only check the CLI.
   const active = cli && env.TERN_ORCH_BROKER && statSync(cli, { throwIfNoEntry: false })?.isFile()
   const excluded = env.TERN_ORCH_NO_WRAP_AGENTS?.toLowerCase().split(/[,\s]+/).includes(agent)
   if (active && effort) env.TERN_ORCH_EFFORT = effort
@@ -162,11 +157,8 @@ async function launch(args: string[]) {
     env.CODEX_CONFIG = JSON.stringify({ ...config, model_reasoning_effort: effort })
   }
   const pack = loadEmojiPack(env.TERN_EMOJI_PACK)
-  // The orchestration omp extension can remain installed independently of
-  // its host plugin. Only the owner of this stream should inject the hint.
   delete env.TERN_EMOJI_PACK
   if (!pack) return forward(argv, env)
-  // ACP agent IDs can match the native executable, but Tern cannot take omp flags.
   if (kind === 'omp' || agent !== 'omp') configureGuidance(argv, env, agent, emojiGuidance(pack))
   return runTerminal(argv, env, pack)
 }

@@ -6,7 +6,6 @@ import threading
 
 
 kernel = c.WinDLL('kernel32', use_last_error=True)
-# Prefer the same OpenConsole build as Tern for APC passthrough.
 tern = os.environ.get('TERN_EXE') or os.environ.get('TERN_EMOJI_REAL_TERN')
 tern_dir = os.path.dirname(tern) if tern else os.path.join(os.environ['LOCALAPPDATA'], 'Programs', 'Tern')
 dll = os.path.join(tern_dir, 'conpty.dll')
@@ -52,7 +51,6 @@ def launch(argv, hpc):
     startup = StartupInfoEx(cb=c.sizeof(StartupInfoEx), dwFlags=0x100, lpAttributeList=c.cast(attrs, c.c_void_p))
     cmd = subprocess.list2cmdline(argv)
     if os.path.basename(argv[0]).lower() == 'tern.com' or argv[0].lower().endswith(('.bat', '.cmd')):
-        # tern.com needs a console parent. Expand only after cmd parses metacharacters.
         os.environ['TERN_EMOJI_CONPTY_PROGRAM'] = argv[0]
         os.environ['TERN_EMOJI_CONPTY_ARGS'] = subprocess.list2cmdline(argv[1:])
         cmd = 'cmd.exe /d /s /v:on /c ""!TERN_EMOJI_CONPTY_PROGRAM!" !TERN_EMOJI_CONPTY_ARGS!"'
@@ -94,7 +92,6 @@ def run(argv, cols, rows, pump, write):
                 data = buf[:got.value]
                 if startup and b'_tsp;' in data:
                     startup = False
-                # OpenConsole waits for DA1 before starting the child. Leave TSP probes alone.
                 if startup and b'\x1b[c' in data:
                     startup = False
                     send(b'\x1b[?1;0c')

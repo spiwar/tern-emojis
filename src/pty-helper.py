@@ -17,7 +17,6 @@ def write(fd, data):
 
 
 def read_exact(size):
-    # Unbuffered reads let the relay exit while its input thread is blocked.
     data = os.read(0, size)
     if len(data) == size:
         return data
@@ -33,7 +32,6 @@ def read_exact(size):
 
 
 def pump(send, resize, disconnect):
-    # Only the private pipe is framed; terminal input itself is never escaped.
     try:
         while True:
             size, = struct.unpack('<I', read_exact(4))
@@ -84,7 +82,7 @@ def posix(argv, cols, rows):
         except BrokenPipeError:
             disconnect()
         except OSError as error:
-            if error.errno != errno.EIO:  # Linux reports slave closure as EIO.
+            if error.errno != errno.EIO:
                 raise
 
     reader = threading.Thread(target=output, daemon=True)
@@ -93,7 +91,6 @@ def posix(argv, cols, rows):
                                        lambda w, h: resize(master, w, h), disconnect), daemon=True).start()
     _, status = os.waitpid(pid, 0)
     exited.set()
-    # A background descendant can still have the slave open.
     reader.join(timeout=1)
     os.close(master)
     return os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)

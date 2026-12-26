@@ -39,11 +39,10 @@ function parse(line: string) {
     const value: unknown = JSON.parse(line)
     if (fields(value)) return value
   } catch {
-    // Pass non-JSON lines through unchanged.
+    return undefined
   }
 }
 
-// ACP uses one JSON-RPC message per line. Only rewrite session opens after negotiation.
 export function relay(agent: string, hint: string, send: (line: string) => void, receive: (line: string) => void) {
   let initializeId: unknown
   let route: 'standard' | 'antigravity' | undefined
@@ -81,7 +80,6 @@ export function relay(agent: string, hint: string, send: (line: string) => void,
       if (original) {
         originals.delete(message.id)
         const error = message.error
-        // A few adapters advertise support but reject the field. Retry only this validation failure.
         if (fields(error) && error.code === -32602 && typeof error.message === 'string' && /system[ _-]?prompt/i.test(error.message)) {
           route = undefined
           return send(original)

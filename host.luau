@@ -10,10 +10,22 @@ local function absolute(path)
 	end
 end
 
-local pack = absolute(tern.getenv("TERN_EMOJI_PACK")) or tern.plugin.data .. "/emojis"
-if not fs.exists(pack) then
-	local ok, err = pcall(fs.mkdir, pack)
+local personal = absolute(tern.getenv("TERN_EMOJI_PACK")) or tern.plugin.data .. "/emojis"
+local packs = tern.plugin.data .. "/packs"
+if not fs.exists(personal) then
+	local ok, err = pcall(fs.mkdir, personal)
 	if not ok then tern.log.warn("emoji directory", tostring(err)) end
+end
+
+local function installed(name)
+	return type(name) == "string" and #name <= 64 and string.match(name, "^[a-zA-Z0-9_-]+$")
+		and fs.exists(packs .. "/" .. name .. "/.tern-emojis-pack")
+end
+
+local active = tern.kv.get("activePack")
+if not installed(active) then active = nil end
+local function packPath()
+	return active and packs .. "/" .. active or personal
 end
 
 local root = windows and string.gsub(tern.plugin.dir, "/", "\\") or tern.plugin.dir
@@ -40,12 +52,10 @@ local function findBun()
 	end
 end
 
--- Resolve outside the synchronous spawn filter. The picker works without Bun.
 local bun = findBun()
 if not bun then
 	tern.log.warn("Chat emojis disabled: install Bun or set TERN_EMOJI_BUN to its absolute path.")
 elseif not windows then
-	-- Plugin installation may not retain executable bits. Avoid triggering a reload on every load.
 	tern.process.run({ "/bin/sh", "-c", 'for f do [ -x "$f" ] || chmod +x "$f"; done', "sh", ternShim, shims .. "/omp" }, function(result)
 		if result.status ~= 0 then tern.log.warn("emoji shims", result.stderr) end
 	end)
@@ -150,7 +160,6 @@ local function shellKind(program)
 	if shells[name] then return "sh" end
 end
 
--- Only unwrap literal commands. Expansions, redirects and pipelines belong to the shell.
 local function splitCommand(command, shell)
 	if string.find(command, "[\r\n]") then return nil end
 	if shell == "cmd" then
@@ -221,7 +230,7 @@ end
 tern.on("spawn", function(spec)
 	local env = spec.env or {}
 	spec.env = env
-	env.TERN_EMOJI_PACK = absolute(env.TERN_EMOJI_PACK) or pack
+	env.TERN_EMOJI_PACK = absolute(env.TERN_EMOJI_PACK) or packPath()
 	if disabled(env) then return spec end
 	local args = spec.args or {}
 	local wrapped = route(spec.program, args, env)
@@ -265,6 +274,17 @@ local function valid(code)
 end
 
 local function catalog()
+	if active and not installed(active) then active = nil end
+	local pack = packPath()
+	local managed = {}
+	if fs.exists(packs) then
+		local ok, names = pcall(fs.list, packs)
+		if ok then
+			for _, name in names do
+				if installed(name) then table.insert(managed, name) end
+			end
+		end
+	end
 	local manifest = pack .. "/emojis.json"
 	local entries, warning = {}, nil
 	if fs.exists(manifest) then
@@ -276,7 +296,6 @@ local function catalog()
 		end
 	end
 
-	-- Only direct directory entries can resolve, never paths supplied by JSON.
 	local files, claimed, rows, codes = {}, {}, {}, {}
 	local listed, names = pcall(fs.list, pack)
 	if not listed then
@@ -315,27 +334,141 @@ local function catalog()
 			end
 		end
 	end
-	return { rows = rows, codes = codes, warning = warning, page = 1 }
+	return { rows = rows, codes = codes, warning = warning, page = 1, path = pack, managed = managed, name = active }
 end
 
-local function button(label, action)
-	return ui.button(label, { size = "sm", actions = { click = action } })
+local function button(label, action, variant)
+	return ui.button(label, { size = "sm", variant = variant, actions = { click = action } })
+end
+
+local function refresh(state, cx, notice)
+	table.clear(state)
+	for key, value in catalog() do state[key] = value end
+	state.notice = notice
+	cx:render()
+end
+
+local function selectPack(state, cx, name)
+	local ok, err = pcall(tern.kv.set, "activePack", name)
+	if not ok then
+		cx:toast("error", "Cannot save pack selection", tostring(err))
+		return
+	end
+	active = name
+	refresh(state, cx, "Open a new chat to use this selection.")
+end
+
+local function openFolder(state, cx)
+	local program = windows and "explorer.exe" or (tern.runtime.os == "macos" and "open" or "xdg-open")
+	local path = windows and string.gsub(state.path, "/", "\\") or state.path
+	local ok, err = pcall(tern.process.run, { program, path }, function(result)
+		if result.status ~= 0 and not (windows and result.status == 1) then
+			cx:toast("error", "Cannot open emoji folder", path)
+		end
+	end)
+	if not ok then cx:toast("error", "Cannot open emoji folder", tostring(err)) end
+end
+
+local function installForm(state)
+	local parts = {
+		ui.text(ui.span("Install Emoji Pack", "strong")),
+		ui.text("Choose a ZIP or folder, or paste an absolute path or public GitHub repository URL."),
+		ui.el("input", { key = "source", class = "emoji-pack-source", value = state.initialSource or "", placeholder = "Path or https://github.com/owner/repo", aria = "Emoji pack source" }),
+		ui.row({ button("Choose ZIP", "zip"), button("Choose Folder", "directory") }),
+		ui.text(ui.span("Only install packs you trust. Emoji descriptions are shared with agents.", "muted")),
+	}
+	if state.error then table.insert(parts, ui.text(ui.span(state.error, "warning"))) end
+	table.insert(parts, button("Install and Enable", "install", "primary"))
+	return { main = ui.col(parts), dock = ui.col({ button("Back to Emoji", "back") }) }
+end
+
+local function packManager(state)
+	local parts = {
+		ui.text(ui.span("Installed packs", "strong")),
+		ui.text("One pack is active at a time. Disable it to return to your personal folder."),
+	}
+	if state.error then table.insert(parts, ui.text(ui.span(state.error, "warning"))) end
+	for _, name in state.managed do
+		local enabled = name == state.name
+		table.insert(parts, ui.row({
+			ui.text(name), button(enabled and "Disable" or "Enable", (enabled and "disable=" or "enable=") .. name),
+			button("Uninstall", "remove=" .. name, "quiet"),
+		}))
+	end
+	return { main = ui.col(parts), dock = ui.col({ button("Back to Emoji", "back") }) }
+end
+
+local function runHelper(state, cx, operation, value)
+	local python = tern.getenv("TERN_EMOJI_PYTHON") or (windows and "python" or "python3")
+	local args = { python, "-I", "-B", "-X", "utf8" }
+	if windows and (basename(python) == "py.exe" or basename(python) == "py") then table.insert(args, 2, "-3") end
+	state.initialSource = state.source
+	local browse = operation == "zip" or operation == "directory"
+	if browse then
+		table.insert(args, root .. "/src/choose-pack.py")
+		table.insert(args, operation)
+	else
+		table.insert(args, root .. "/src/install-pack.py")
+		table.insert(args, packs)
+		if operation == "uninstall" then table.insert(args, "--uninstall") end
+		table.insert(args, value)
+	end
+	state.busy = browse and "Choosing a pack…" or (operation == "install" and "Installing pack…" or "Uninstalling pack…")
+	state.error = nil
+	cx:render()
+	local function fail(message)
+		state.busy, state.error, state.remove = nil, message, nil
+		cx:render()
+	end
+	local ok, err = pcall(tern.process.run, args, { timeout_ms = browse and 300000 or 60000 }, function(result)
+		state.busy = nil
+		if result.timed_out then return fail("Operation timed out. Try again.") end
+		if result.status ~= 0 then
+			local message = string.match(result.stderr or "", "^%s*(.-)%s*$")
+			return fail(message ~= "" and message or "Could not run the installer. Check Python 3.")
+		end
+		local output = string.gsub(result.stdout, "[\r\n]+$", "")
+		if browse then
+			if output ~= "" then state.source, state.initialSource = output, output end
+			cx:render()
+		elseif operation == "uninstall" then
+			if active == value then selectPack(state, cx, nil) else refresh(state, cx) end
+		elseif installed(output) then
+			selectPack(state, cx, output)
+		else
+			fail("Pack not found after installation. Refresh and try again.")
+		end
+	end)
+	if not ok then fail("Python 3 is required. " .. tostring(err)) end
 end
 
 local pageSize = 12
 tern.block.define("picker", {
 	init = catalog,
 	view = function(state)
-		local parts = { ui.text("Click a shortcode to copy it. Drop images in the pack folder, then refresh.") }
+		if state.busy then return { main = ui.col({ ui.text(state.busy) }) } end
+		if state.remove then
+			return { main = ui.col({
+				ui.text(ui.span("Uninstall " .. state.remove .. "?", "strong")),
+				ui.text("The installed copy will move to packs/.removed. Your original files stay untouched."),
+				ui.row({ button("Uninstall", "uninstall", "danger"), button("Cancel", "cancel") }),
+			}) }
+		end
+		if state.source then return installForm(state) end
+		if state.managing then return packManager(state) end
+		local parts = {
+			ui.text(ui.span((state.name or "Personal folder") .. " · " .. #state.rows .. " emoji", "strong")),
+		}
+		if state.notice then table.insert(parts, ui.text(ui.span(state.notice, "muted"))) end
+		if #state.rows > 0 then table.insert(parts, ui.text("Click a shortcode to copy it.")) end
 		if state.warning then table.insert(parts, ui.text(state.warning)) end
 		if #state.rows == 0 then
 			table.insert(parts, ui.text("No emoji found."))
-			table.insert(parts, ui.text("Copy your images and optional emojis.json into the pack folder, then click Refresh."))
+			table.insert(parts, ui.text("Install a pack or add images and an optional emojis.json to your emoji folder, then refresh."))
 		end
 		for i = (state.page - 1) * pageSize + 1, math.min(state.page * pageSize, #state.rows) do
 			local row = state.rows[i]
-			local path = pack .. "/" .. row.file
-			-- Bounded reads reject symlinks and non-regular files. Embed those exact bytes.
+			local path = state.path .. "/" .. row.file
 			local ok, bytes = pcall(fs.read, path, 524288)
 			if ok then
 				local ext = string.lower(string.match(row.file, "%.(%a+)$"))
@@ -352,24 +485,67 @@ tern.block.define("picker", {
 				table.insert(parts, ui.text(row.file .. ": preview unavailable (regular files up to 512 KiB)"))
 			end
 		end
-		local dock = { button("Copy folder path", "folder"), button("Refresh", "refresh") }
-		if state.page > 1 then table.insert(dock, button("Previous", "prev")) end
-		if state.page * pageSize < #state.rows then table.insert(dock, button("Next", "next")) end
-		return { main = ui.col(parts), dock = ui.row(dock) }
+		local actions = { button("Open Emoji Folder", "folder"), button("Refresh", "refresh") }
+		local install = button("Install Emoji Pack", "addpack", "primary")
+		if #state.managed > 0 then
+			install = ui.row({ install, button("Manage Packs", "manage") })
+		end
+		local dock = { install, ui.row(actions) }
+		if state.page > 1 then table.insert(parts, button("Previous", "prev")) end
+		if state.page * pageSize < #state.rows then table.insert(parts, button("Next", "next")) end
+		return { main = ui.col(parts), dock = ui.col(dock) }
 	end,
 	event = function(state, ev, cx)
+		if state.busy then return end
+		if state.source and ev.ev == "change" and type(ev.value) == "string" then
+			state.source = ev.value
+			return
+		end
 		if ev.ev ~= "action" then return end
-		if ev.act == "copy" and state.codes[ev.value] then
+		if ev.act == "addpack" then
+			state.source = ""
+			cx:render()
+		elseif ev.act == "manage" then
+			state.managing = true
+			cx:render()
+		elseif ev.act == "refresh" or ev.act == "back" or ev.act == "escape" then
+			refresh(state, cx)
+		elseif state.remove then
+			if ev.act == "uninstall" then
+				runHelper(state, cx, "uninstall", state.remove)
+			elseif ev.act == "cancel" then
+				state.remove = nil
+				cx:render()
+			end
+		elseif state.source then
+			if ev.act == "install" or ev.act == "submit" then
+				if ev.act == "submit" then state.source = ev.value end
+				local source = string.match(state.source, "^%s*(.-)%s*$")
+				source = string.match(source, '^"(.*)"$') or source
+				if not absolute(source) and not string.match(source, "^https://github%.com/") then
+					state.error = "Enter a full folder or ZIP path, or a https://github.com/owner/repo URL."
+					cx:render()
+					return
+				end
+				runHelper(state, cx, "install", source)
+			elseif ev.act == "zip" or ev.act == "directory" then
+				runHelper(state, cx, ev.act)
+			end
+		elseif state.managing and installed(ev.value) then
+			if ev.act == "enable" then
+				selectPack(state, cx, ev.value)
+			elseif ev.act == "disable" and active == ev.value then
+				selectPack(state, cx, nil)
+			elseif ev.act == "remove" then
+				state.remove = ev.value
+				cx:render()
+			end
+		elseif ev.act == "copy" and state.codes[ev.value] then
 			local token = ":" .. ev.value .. ":"
 			cx:copy(token)
 			cx:toast("info", "Copied " .. token)
 		elseif ev.act == "folder" then
-			cx:copy(pack)
-			cx:toast("info", "Copied folder path", pack)
-		elseif ev.act == "refresh" then
-			local fresh = catalog()
-			state.rows, state.codes, state.warning, state.page = fresh.rows, fresh.codes, fresh.warning, 1
-			cx:render()
+			openFolder(state, cx)
 		elseif ev.act == "next" and state.page * pageSize < #state.rows then
 			state.page += 1
 			cx:render()
