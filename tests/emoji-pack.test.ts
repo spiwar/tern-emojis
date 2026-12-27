@@ -2,7 +2,7 @@ import {afterEach,expect,test} from 'bun:test'
 import {mkdirSync,mkdtempSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import {emojiGuidance,expandEmojiMarkdown,loadEmojiPack} from '../src/emoji-pack'
+import {expandEmojiMarkdown,loadEmojiPack} from '../src/emoji-pack'
 
 const dirs:string[]=[]
 function tempDir(){
@@ -16,13 +16,12 @@ function manifest(dir:string,entries:object){
  writeFileSync(join(dir,'emojis.json'),JSON.stringify(entries))
 }
 
-test('unset, missing, empty and invalid packs provide no guidance or expansion',()=>{
+test('unset, missing, empty and invalid packs provide no expansion',()=>{
  const dir=tempDir()
  manifest(dir,{oops:{file:'missing.webp'},invalid:null})
  for(const path of ['','relative',join(dir,'missing'),tempDir(),dir]){
   const pack=loadEmojiPack(path)
   expect(pack).toBeUndefined()
-  expect(emojiGuidance(pack)).toBe('')
   expect(expandEmojiMarkdown('yes :oops:',pack)).toBe('yes :oops:')
  }
 })
@@ -48,11 +47,6 @@ test('manifest names, aliases and discovered images embed the original bytes wit
  for(const [code,type] of Object.entries({happy:'jpeg','42':'jpeg',mood:'webp','high-five':'svg+xml',oh_yeah:'gif'})){
   expect(expandEmojiMarkdown(`:${code}:`,pack)).toBe(tag(code,type))
  }
- const guidance=emojiGuidance(pack)
- expect(guidance).toContain(':smile: (looks good)')
- expect(guidance).not.toContain(':win:')
- expect(guidance).not.toContain('data:image/')
- expect(guidance).not.toContain(dir)
 })
 
 test('picker names and aliases accept leading punctuation, prefer primary codes and stop at 32 characters',()=>{
@@ -155,17 +149,12 @@ test('each repeated tag counts against the 1 MiB expansion budget, reset per mes
  expect(expandEmojiMarkdown(':win:',pack)).toBe(image)
 })
 
-test('malformed or absent manifests leave file discovery and bounded guidance intact',()=>{
+test('malformed or absent manifests leave file discovery intact',()=>{
  const dir=tempDir()
  for(let i=0;i<40;i++)writeFileSync(join(dir,'mood'+i+'.gif'),bytes)
  expect(loadEmojiPack(dir)?.size).toBe(40)
  writeFileSync(join(dir,'emojis.json'),'{')
  expect(loadEmojiPack(dir)?.size).toBe(40)
- manifest(dir,{happy:{file:'mood0.gif',meaning:'  yes\n\tplease  '},wow:{file:'mood1.gif',meaning:'x'.repeat(120)}})
- const guidance=emojiGuidance(loadEmojiPack(dir))
- expect(guidance).toStartWith('Custom chat emojis (use in prose when the vibe fits): :happy: (yes please), :wow: ('+'x'.repeat(79)+'…)')
- expect(guidance.match(/:\w+:/g)).toHaveLength(32)
- expect(guidance).not.toMatch(/[\r\n]/)
 })
 
 test('only standalone shortcodes in prose expand across Markdown and HTML boundaries',()=>{

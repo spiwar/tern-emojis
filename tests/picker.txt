@@ -2,8 +2,21 @@ size 1150 680
 plugins run plugin.tern-emojis.open
 plugins expect "Open Emoji Folder"
 plugins expect "Install Emoji Pack"
+plugins expect "Emoji usage"
+plugins expect "Use emojis naturally when the tone fits."
+plugins expect "Applies to new chats."
 wait 400
 shot picker
+click "[data-role='emoji.mode.expressive']"
+plugins expect "Encourage regular, varied reactions in conversation."
+plugins expect "Applies to new chats."
+wait 200
+shot expressive
+click "[data-role='emoji.mode.default']"
+plugins expect "Use emojis naturally when the tone fits."
+plugins expect "Applies to new chats."
+wait 200
+shot default
 click ".sf-button[data-variant=primary]"
 plugins expect "Install and Enable"
 wait 200

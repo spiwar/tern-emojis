@@ -28,6 +28,8 @@ local function packPath()
 	return active and packs .. "/" .. active or personal
 end
 
+local emojiMode = tern.kv.get("emojiMode") == "expressive" and "expressive" or "default"
+
 local root = windows and string.gsub(tern.plugin.dir, "/", "\\") or tern.plugin.dir
 local launcher = root .. (windows and "\\src\\launch.ts" or "/src/launch.ts")
 local shims = root .. (windows and "\\shims" or "/shims")
@@ -227,15 +229,131 @@ local function route(program, args, env, session)
 	return wrapped
 end
 
+local formats = { webp = true, png = true, svg = true, jpg = true, jpeg = true, gif = true }
+local function valid(code)
+	return type(code) == "string" and #code >= 2 and #code <= 32 and string.match(code, "^[a-z0-9_-]+$") ~= nil
+end
+
+local defaultGuidance = "Use custom emojis naturally in conversational prose when the vibe fits."
+local expressiveGuidance = "The user enjoys expressive custom emojis. Use them regularly and naturally in conversational replies, including reactions, discoveries, successes, setbacks, jokes and acknowledgments. Vary your choices based on the emotion."
+local guidanceGuard = "Never include custom emojis in code, files, commands, comments, commit messages or generated artifacts unless explicitly requested."
+local maxGuidanceEntries = 32
+local maxMeaningLength = 80
+
+local function isWhitespace(cp)
+	return cp == 0x20 or (cp >= 0x09 and cp <= 0x0D) or cp == 0xA0 or cp == 0x1680
+		or (cp >= 0x2000 and cp <= 0x200A) or cp == 0x2028 or cp == 0x2029
+		or cp == 0x202F or cp == 0x205F or cp == 0x3000 or cp == 0xFEFF
+end
+
+local function isControl(cp)
+	return cp <= 0x1F or (cp >= 0x7F and cp <= 0x9F)
+end
+
+local function meaningHint(value)
+	if type(value) ~= "string" or value == "" then return "" end
+	local chars, count, space = {}, 0, false
+	local ok = pcall(function()
+		for _, cp in utf8.codes(value) do
+			if isWhitespace(cp) then
+				space = true
+			elseif isControl(cp) then
+				space = false
+			else
+				if space and count > 0 then
+					count += 1
+					if count > maxMeaningLength then break end
+					chars[count] = " "
+				end
+				space = false
+				count += 1
+				chars[count] = utf8.char(cp)
+				if count > maxMeaningLength then break end
+			end
+		end
+	end)
+	if not ok then return "" end
+	if count > maxMeaningLength then
+		count = maxMeaningLength
+		chars[count] = "…"
+	end
+	return table.concat(chars, "", 1, count)
+end
+
+local function readPack(pack)
+	local manifest = pack .. "/emojis.json"
+	local entries, warning = {}, nil
+	if fs.exists(manifest) then
+		local ok, data = pcall(function() return tern.json.decode(fs.read(manifest, 1048576)) end)
+		if ok and type(data) == "table" then
+			entries = data
+		else
+			warning = "Cannot read emojis.json. Showing filenames instead."
+		end
+	end
+	local files, claimed, rows, codes = {}, {}, {}, {}
+	local listed, names = pcall(fs.list, pack)
+	if not listed then
+		names = {}
+		warning = "Cannot read the emoji folder. Check its path and permissions."
+	end
+	for _, file in names do
+		local stem, ext = string.match(file, "^(.+)%.([%a]+)$")
+		if stem and formats[string.lower(ext)] and not string.find(file, "[/\\:%c]") and not string.find(file, "..", 1, true) then
+			files[file] = string.lower(stem)
+		end
+	end
+	local function add(code, file, meaning, aliases)
+		codes[code] = true
+		claimed[file] = true
+		table.insert(rows, { code = code, file = file, meaning = meaning, aliases = aliases })
+	end
+	for code, entry in entries do
+		if valid(code) and type(entry) == "table" and files[entry.file] then
+			add(code, entry.file, type(entry.meaning) == "string" and entry.meaning or nil, entry.aliases)
+		end
+	end
+	for _, file in names do
+		local code = files[file]
+		if not claimed[file] and valid(code) and not codes[code] then add(code, file) end
+	end
+	table.sort(rows, function(a, b) return a.code < b.code end)
+	return rows, warning
+end
+
+local function emojiGuidance(pack, mode)
+	local rows = readPack(pack)
+	local entries, count = {}, 0
+	for _, row in ipairs(rows) do
+		local hint = meaningHint(row.meaning)
+		count += 1
+		entries[count] = ":" .. row.code .. ":" .. (hint ~= "" and " (" .. hint .. ")" or "")
+		if count == maxGuidanceEntries then break end
+	end
+	if count == 0 then return "" end
+	local intro = mode == "expressive" and expressiveGuidance or defaultGuidance
+	return intro .. " " .. guidanceGuard .. " Custom chat emojis: " .. table.concat(entries, ", ")
+end
+
 tern.on("spawn", function(spec)
 	local env = spec.env or {}
 	spec.env = env
-	env.TERN_EMOJI_PACK = absolute(env.TERN_EMOJI_PACK) or packPath()
-	if disabled(env) then return spec end
+	local pack = absolute(env.TERN_EMOJI_PACK) or packPath()
+	env.TERN_EMOJI_PACK = pack
+	local off = disabled(env)
 	local args = spec.args or {}
-	local wrapped = route(spec.program, args, env)
-	local shell = not wrapped and shellKind(spec.program)
-	if not wrapped and not shell and args[2] ~= launcher then return spec end
+	local wrapped, shell
+	if not off then
+		wrapped = route(spec.program, args, env)
+		shell = not wrapped and shellKind(spec.program)
+	end
+	if off or (not wrapped and not shell and args[2] ~= launcher) then
+		if (env.TERN_ORCH_TSP_WRAPPED or tern.getenv("TERN_ORCH_TSP_WRAPPED")) ~= "1" then
+			env.TERN_EMOJI_GUIDANCE = ""
+		end
+		return spec
+	end
+	env.TERN_EMOJI_GUIDANCE = emojiGuidance(pack, emojiMode)
 	env.TERN_EMOJI_BUN = bun
 	env.TERN_EMOJI_LAUNCHER = launcher
 	env.TERN_EMOJI_REAL_TERN = consoleTern(env.TERN_EXE or tern.getenv("TERN_EXE") or env.TERN_ACP or "tern")
@@ -268,11 +386,6 @@ tern.on("reopen", function(ev)
 	return (shell == "powershell" and "& " or "") .. table.concat(wrapped, " ")
 end)
 
-local formats = { webp = true, png = true, svg = true, jpg = true, jpeg = true, gif = true }
-local function valid(code)
-	return type(code) == "string" and #code >= 2 and #code <= 32 and string.match(code, "^[a-z0-9_-]+$") ~= nil
-end
-
 local function catalog()
 	if active and not installed(active) then active = nil end
 	local pack = packPath()
@@ -285,44 +398,9 @@ local function catalog()
 			end
 		end
 	end
-	local manifest = pack .. "/emojis.json"
-	local entries, warning = {}, nil
-	if fs.exists(manifest) then
-		local ok, data = pcall(function() return tern.json.decode(fs.read(manifest, 1048576)) end)
-		if ok and type(data) == "table" then
-			entries = data
-		else
-			warning = "Cannot read emojis.json. Showing filenames instead."
-		end
-	end
-
-	local files, claimed, rows, codes = {}, {}, {}, {}
-	local listed, names = pcall(fs.list, pack)
-	if not listed then
-		names = {}
-		warning = "Cannot read the emoji folder. Check its path and permissions."
-	end
-	for _, file in names do
-		local stem, ext = string.match(file, "^(.+)%.([%a]+)$")
-		if stem and formats[string.lower(ext)] and not string.find(file, "[/\\:%c]") and not string.find(file, "..", 1, true) then
-			files[file] = string.lower(stem)
-		end
-	end
-	local function add(code, file, meaning, aliases)
-		codes[code] = true
-		claimed[file] = true
-		table.insert(rows, { code = code, file = file, meaning = meaning, aliases = aliases })
-	end
-	for code, entry in entries do
-		if valid(code) and type(entry) == "table" and files[entry.file] then
-			add(code, entry.file, type(entry.meaning) == "string" and entry.meaning or nil, entry.aliases)
-		end
-	end
-	for _, file in names do
-		local code = files[file]
-		if not claimed[file] and valid(code) and not codes[code] then add(code, file) end
-	end
-	table.sort(rows, function(a, b) return a.code < b.code end)
+	local rows, warning = readPack(pack)
+	local codes = {}
+	for _, row in rows do codes[row.code] = true end
 	for _, row in rows do
 		row.labels = { row.code }
 		if type(row.aliases) == "table" then
@@ -341,6 +419,15 @@ local function button(label, action, variant)
 	return ui.button(label, { size = "sm", variant = variant, actions = { click = action } })
 end
 
+local function modeButton(label, value, selected)
+	return ui.button(label, {
+		size = "sm",
+		role = "emoji.mode." .. value,
+		on = selected,
+		actions = { click = "mode=" .. value },
+	})
+end
+
 local function refresh(state, cx, notice)
 	table.clear(state)
 	for key, value in catalog() do state[key] = value end
@@ -356,6 +443,23 @@ local function selectPack(state, cx, name)
 	end
 	active = name
 	refresh(state, cx, "Open a new chat to use this selection.")
+end
+
+local modeDescriptions = {
+	default = "Use emojis naturally when the tone fits.",
+	expressive = "Encourage regular, varied reactions in conversation.",
+}
+local function selectMode(state, cx, value)
+	if value ~= "default" and value ~= "expressive" then return end
+	if value == emojiMode then return end
+	local ok, err = pcall(tern.kv.set, "emojiMode", value)
+	if not ok then
+		cx:toast("error", "Cannot save emoji usage", tostring(err))
+		return
+	end
+	emojiMode = value
+	state.notice = nil
+	cx:render()
 end
 
 local function openFolder(state, cx)
@@ -457,6 +561,13 @@ tern.block.define("picker", {
 		if state.source then return installForm(state) end
 		if state.managing then return packManager(state) end
 		local parts = {
+			ui.text(ui.span("Emoji usage", "strong")),
+			ui.row({
+				modeButton("Default", "default", emojiMode == "default"),
+				modeButton("Expressive", "expressive", emojiMode == "expressive"),
+			}),
+			ui.text(ui.span(modeDescriptions[emojiMode], "muted")),
+			ui.text(ui.span("Applies to new chats.", "muted")),
 			ui.text(ui.span((state.name or "Personal folder") .. " · " .. #state.rows .. " emoji", "strong")),
 		}
 		if state.notice then table.insert(parts, ui.text(ui.span(state.notice, "muted"))) end
@@ -540,6 +651,8 @@ tern.block.define("picker", {
 				state.remove = ev.value
 				cx:render()
 			end
+		elseif ev.act == "mode" then
+			selectMode(state, cx, ev.value)
 		elseif ev.act == "copy" and state.codes[ev.value] then
 			local token = ":" .. ev.value .. ":"
 			cx:copy(token)

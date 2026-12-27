@@ -6,7 +6,7 @@ import {isAdapter, relay} from '../src/acp'
 import {configureGuidance} from '../src/guidance'
 import emojiExtension from '../src/omp'
 
-const hint = 'Custom chat emojis: :wave: (a greeting)'
+const hint = 'Host guidance sentinel: :wave: (verbatim).'
 
 test('omp keeps Tern and user prompts, including flags before the literal argument delimiter', () => {
   const args = ['omp', '--append-system-prompt', 'Tern', '--system-prompt=user', '--', 'hello']

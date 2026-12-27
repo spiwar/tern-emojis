@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, delimiter, dirname, join, resolve } from 'node:path'
-import { emojiGuidance, loadEmojiPack } from './emoji-pack'
+import { loadEmojiPack } from './emoji-pack'
 import { configureGuidance } from './guidance'
 import { runTerminal } from './transport'
 
@@ -136,6 +136,7 @@ async function launch(args: string[]) {
     : acpChat(argv))
   if (!chat) {
     delete env.TERN_EMOJI_PACK
+    delete env.TERN_EMOJI_GUIDANCE
     return forward(argv, env)
   }
   env.TERN_EMOJI_WRAPPED = '1'
@@ -157,9 +158,11 @@ async function launch(args: string[]) {
     env.CODEX_CONFIG = JSON.stringify({ ...config, model_reasoning_effort: effort })
   }
   const pack = loadEmojiPack(env.TERN_EMOJI_PACK)
+  const guidance = env.TERN_EMOJI_GUIDANCE ?? ''
   delete env.TERN_EMOJI_PACK
+  delete env.TERN_EMOJI_GUIDANCE
   if (!pack) return forward(argv, env)
-  if (kind === 'omp' || agent !== 'omp') configureGuidance(argv, env, agent, emojiGuidance(pack))
+  if (kind === 'omp' || agent !== 'omp') configureGuidance(argv, env, agent, guidance)
   return runTerminal(argv, env, pack)
 }
 

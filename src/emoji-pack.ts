@@ -69,20 +69,6 @@ export function loadEmojiPack(dir=process.env.TERN_EMOJI_PACK):EmojiPack|undefin
  return pack.size?pack:undefined
 }
 
-export function emojiGuidance(pack?:EmojiPack){
- if(!pack?.size)return ''
- const entries:string[]=[]
- for(const [name,emoji] of pack){
-  if(name!==emoji.name)continue
-  const line=emoji.meaning?.replace(/\s+/g,' ').replace(/\p{Cc}/gu,'').trim()??''
-  const characters=Array.from(line)
-  const hint=characters.length>80?characters.slice(0,79).join('')+'…':line
-  entries.push(':'+name+':'+(hint?' ('+hint+')':''))
-  if(entries.length===32)break
- }
- return 'Custom chat emojis (use in prose when the vibe fits): '+entries.join(', ')
-}
-
 function readImage(root:string,path:string){
  try{
   if(packFile(root,relative(root,path))!==path)return null
