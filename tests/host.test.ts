@@ -579,13 +579,13 @@ test("a malformed manifest falls back to filenames for guidance", () => run(Stri
     files[personal .. '/emojis.json'] = 'not json'
 `));
 
-test("guidance caps the list at 32 shortcodes and truncates Unicode meanings to 80 characters including ellipsis", () => run(String.raw`
+test("guidance caps the list at 64 shortcodes and truncates Unicode meanings to 80 characters including ellipsis", () => run(String.raw`
     local guidance = spawn('omp').env.TERN_EMOJI_GUIDANCE
     local count = 0
     for _ in string.gmatch(guidance, ':[a-z0-9_]+:') do count += 1 end
-    assert(count == 32)
+    assert(count == 64)
     local eacute, emoji, ellipsis = utf8.char(0xE9), utf8.char(0x1F600), utf8.char(0x2026)
-    assert(contains(guidance, ':b01:') and contains(guidance, ':b30:'))
+    assert(contains(guidance, ':b01:') and contains(guidance, ':b62:'))
     assert(contains(guidance, ':z01: (' .. string.rep(eacute, 80) .. ')'))
     assert(contains(guidance, ':z02: (' .. string.rep(emoji, 79) .. ellipsis .. ')'))
     assert(not contains(guidance, ':z03:'))
@@ -593,7 +593,7 @@ test("guidance caps the list at 32 shortcodes and truncates Unicode meanings to 
 `, String.raw`
     local personal = data .. '/emojis'
     local names = {}
-    for i = 1, 30 do
+    for i = 1, 62 do
         table.insert(names, string.format('b%02d', i) .. '.png')
     end
     table.insert(names, 'z01.webp')
@@ -676,8 +676,10 @@ test("guidance keeps the shared prompt guard and excludes pack paths in both mod
     end
     local default = current()
     assert(contains(default, 'Use custom emojis naturally'))
+    assert(not contains(default, 'used recently'))
     picker.event(state, {ev = 'action', act = 'mode', value = 'expressive'}, cx)
     local expressive = current()
+    assert(contains(expressive, 'used recently') and contains(expressive, 'predictable combinations'))
     assert(contains(expressive, 'expressive custom emojis') and contains(expressive, 'Vary your choices'))
     assert(expressive ~= default)
 `, String.raw`

@@ -235,9 +235,9 @@ local function valid(code)
 end
 
 local defaultGuidance = "Use custom emojis naturally in conversational prose when the vibe fits."
-local expressiveGuidance = "The user enjoys expressive custom emojis. Use them regularly and naturally in conversational replies, including reactions, discoveries, successes, setbacks, jokes and acknowledgments. Vary your choices based on the emotion."
+local expressiveGuidance = "The user enjoys expressive custom emojis. Use them regularly and naturally in conversational replies, including reactions, discoveries, successes, setbacks, jokes and acknowledgments. Vary your choices based on the emotion and conversational context. When several emojis fit naturally, favor one you haven't used recently. Avoid repeatedly relying on the same favorites or predictable combinations."
 local guidanceGuard = "Never include custom emojis in code, files, commands, comments, commit messages or generated artifacts unless explicitly requested."
-local maxGuidanceEntries = 32
+local maxGuidanceEntries = 64
 local maxMeaningLength = 80
 
 local function isWhitespace(cp)
