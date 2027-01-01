@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { image } from './expected-image'
 import { expandEmojiMarkdown, loadEmojiPack } from '../src/emoji-pack'
 
 const python = process.env.TERN_EMOJI_PYTHON || (process.platform === 'win32' ? Bun.which('py') || 'python' : 'python3')
@@ -51,7 +52,7 @@ test('installs a flat folder with safe metadata and working renderer aliases, wi
   const loaded = loadEmojiPack(pack)!
   expect(loaded.get('hello')).toBe(loaded.get('greet'))
   expect(loaded.get('wave')?.meaning).toBe('friendly wave ' + 'x'.repeat(65) + '…')
-  expect(expandEmojiMarkdown(':hello:', loaded)).toContain(`data:image/webp;base64,${webp.toString('base64')}`)
+  expect(expandEmojiMarkdown(':hello:', loaded)).toBe(image(':hello:', `data:image/webp;base64,${webp.toString('base64')}`))
   writeFileSync(join(pack, 'Wave.WEBP'), 'user edit')
   reject(source)
   expect(readFileSync(join(pack, 'Wave.WEBP'), 'utf8')).toBe('user edit')

@@ -1,5 +1,6 @@
 import {closeSync,constants,fstatSync,openSync,readFileSync,readSync,readdirSync,realpathSync,statSync} from 'node:fs'
 import {extname,isAbsolute,join,relative,sep,win32} from 'node:path'
+import template from './emoji-image.json'
 
 type Emoji={name:string;path:string;meaning?:string}
 export type EmojiPack=ReadonlyMap<string,Emoji>
@@ -8,7 +9,8 @@ const shortcode=/^[a-z0-9_-]{2,32}$/
 const image=/\.(?:webp|png|svg|jpe?g|gif)$/i
 const maxImageBytes=512*1024
 const maxTagBytes=1024*1024
-const images=new WeakMap<Emoji,{root:string;src?:string|null}>()
+const [imagePrefix,imageSuffixStart,imageSuffixEnd]=template.split(/\{token\}|\{src\}/)
+const images=new WeakMap<Emoji,{root:string;suffix?:string|null}>()
 
 function packFile(root:string,file:string){
  if(win32.isAbsolute(file)||file.split(/[\\/]/).includes('..')||/[:\p{Cc}]/u.test(file))return
@@ -96,10 +98,12 @@ function readImage(root:string,path:string){
 function imageTag(emoji:Emoji,token:string){
  const entry=images.get(emoji)
  if(!entry)return
- if(entry.src===undefined)entry.src=readImage(entry.root,emoji.path)
- const src=entry.src
- if(!src)return
- return `<img src="${src}" width="20" height="20" alt="${token}">`
+ if(entry.suffix===undefined){
+  const src=readImage(entry.root,emoji.path)
+  entry.suffix=src?imageSuffixStart+src+imageSuffixEnd:null
+ }
+ if(!entry.suffix)return
+ return imagePrefix+token+entry.suffix
 }
 
 function linkEnd(text:string,start:number){

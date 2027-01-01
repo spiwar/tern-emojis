@@ -94,7 +94,7 @@ type Node = {
   parent?: Node
   children?: Set<Node>
   raw: string
-  expanded: boolean
+  shown?: string
   role?: unknown
   chatPart?: unknown
   title?: unknown
@@ -125,19 +125,15 @@ class Surface {
 
   constructor(private pack: EmojiPack) {}
 
-  private render(node: Node, edited: boolean) {
-    const text = node.raw.includes(':') && assistant(node) ? expandEmojiMarkdown(node.raw, this.pack) : node.raw
-    const expanded = text !== node.raw
-    const changed = expanded !== node.expanded || (edited && expanded)
-    node.expanded = expanded
-    if (changed) return text
+  private display(node: Node) {
+    return node.raw.includes(':') && assistant(node) ? expandEmojiMarkdown(node.raw, this.pack) : node.raw
   }
 
   private add(view: Props, parent?: Node, depth = 0): boolean {
     if (depth >= 64 || typeof view.id !== 'string' || typeof view.k !== 'string' || this.nodes.has(view.id)) return false
     const p = object(view.p) ? view.p : undefined
     const node: Node = {
-      id: view.id, kind: view.k, parent, raw: '', expanded: false,
+      id: view.id, kind: view.k, parent, raw: '',
       role: p?.role, chatPart: p?.chatPart, title: p?.title, name: p?.name,
     }
     this.nodes.set(node.id, node)
@@ -145,8 +141,9 @@ class Surface {
     let changed = false
     if (node.kind === 'md' && typeof p?.text === 'string') {
       node.raw = p.text
-      const text = this.render(node, true)
-      if (text !== undefined) {
+      const text = this.display(node)
+      if (text !== node.raw) {
+        node.shown = text
         p.text = text
         changed = true
       }
@@ -164,8 +161,9 @@ class Surface {
 
   private refresh(node: Node, extra: Op[]) {
     if (node.kind === 'md') {
-      const text = this.render(node, false)
-      if (text !== undefined) extra.push(['text', node.id, 'replace', text])
+      const text = this.display(node)
+      if (text !== (node.shown ?? node.raw)) extra.push(['text', node.id, 'replace', text])
+      node.shown = text === node.raw ? undefined : text
     }
     if (node.children) for (const child of node.children) this.refresh(child, extra)
   }
@@ -208,25 +206,46 @@ class Surface {
         }
         if (node.kind === 'md' && (typeof patch.text === 'string' || patch.text === null)) {
           node.raw = patch.text ?? ''
-          const text = this.render(node, true)
-          if (text !== undefined && text !== node.raw) {
+          const text = this.display(node)
+          node.shown = text === node.raw ? undefined : text
+          if (text !== node.raw) {
             patch.text = text
             changed = true
           }
         }
         if (contextChanged) this.refresh(node, extra)
       } else if (node.kind === 'md') {
+        const previous = node.shown
+        const before = previous ?? node.raw
+        let appended: string | undefined
         if (verb === 'text' && typeof value === 'string' && (arg === 'append' || arg === 'replace')) {
+          if (arg === 'append') appended = value
           node.raw = arg === 'append' ? node.raw + value : value
         } else if (verb === 'splice' && typeof tail === 'string' && boundary(node.raw, arg) &&
           typeof value === 'number' && value >= 0 && boundary(node.raw, arg + value)) {
           node.raw = node.raw.slice(0, arg) + tail + node.raw.slice(arg + value)
         } else continue
-        const text = this.render(node, true)
-        if (text !== undefined) {
-          ops[i] = ['text', id, 'replace', text]
-          changed = true
+        const text = this.display(node)
+        const expanded = text !== node.raw
+        node.shown = expanded ? text : undefined
+        if (previous === undefined && !expanded) continue
+        if (text.startsWith(before)) {
+          const suffix = text.slice(before.length)
+          if (suffix === appended) continue
+          ops[i] = ['text', id, 'append', suffix]
+        } else {
+          const max = Math.min(before.length, text.length)
+          let prefix = 0
+          while (prefix < max && before.charCodeAt(prefix) === text.charCodeAt(prefix)) prefix++
+          while (prefix > 0 && (!boundary(before, prefix) || !boundary(text, prefix))) prefix--
+          let suffix = 0
+          while (suffix < max - prefix && before.charCodeAt(before.length - 1 - suffix) === text.charCodeAt(text.length - 1 - suffix)) suffix++
+          while (suffix > 0 && (!boundary(before, before.length - suffix) || !boundary(text, text.length - suffix))) suffix--
+          ops[i] = prefix + suffix > 0
+            ? ['splice', id, prefix, before.length - prefix - suffix, text.slice(prefix, text.length - suffix)]
+            : ['text', id, 'replace', text]
         }
+        changed = true
       }
       if (extra.length) {
         ops.splice(i + 1, 0, ...extra)

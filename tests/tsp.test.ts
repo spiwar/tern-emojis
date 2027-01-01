@@ -2,6 +2,7 @@ import { afterAll, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { image } from './expected-image'
 import { loadEmojiPack } from '../src/emoji-pack'
 import { EmojiStream } from '../src/tsp'
 
@@ -16,10 +17,10 @@ writeFileSync(join(dir, 'wave.gif'), Buffer.from(gif, 'base64'))
 writeFileSync(join(dir, 'large.svg'), svg)
 const pack = loadEmojiPack(dir)!
 const raw = ':wave:'
-const tag = `<img src="data:image/gif;base64,${gif}" width="20" height="20" alt=":wave:">`
+const tag = image(raw, `data:image/gif;base64,${gif}`)
 const stream = () => new EmojiStream(pack, () => {})
 const frame = (ops: unknown[], sf = 'acp', s = 1) => Buffer.from(`${apc}f;${JSON.stringify({ sf, s, ops })}${st}`)
-const md = (id: string, text = raw) => ({ id, k: 'md', p: { text } })
+const md = (id: string, text = raw, stream?: boolean) => ({ id, k: 'md', p: { text, ...(stream ? { stream: true } : {}) } })
 const reply = (text: string) => ['add', 'answer', 'main', null, {
   id: 'answer', k: 'col', p: { role: 'omp.assistant' }, c: [md('body', text)],
 }]
@@ -29,6 +30,43 @@ function fragmented(proxy: EmojiStream, bytes: Buffer) {
   for (let i = 0; i < bytes.length; i++) parts.push(proxy.output(bytes.subarray(i, i + 1)))
   parts.push(proxy.end())
   return Buffer.concat(parts)
+}
+
+type Message = { sf: unknown; s: unknown; ops: unknown[] }
+
+function delivered(bytes: Uint8Array, s: number) {
+  const text = Buffer.from(bytes).toString()
+  expect(text.startsWith(apc + 'f;')).toBe(true)
+  expect(text.endsWith(st)).toBe(true)
+  const message = JSON.parse(text.slice(apc.length + 2, -st.length)) as Message
+  expect(message.sf).toBe('acp')
+  expect(message.s).toBe(s)
+  return message.ops
+}
+
+function replay(shown: Record<string, string>, ops: unknown[]) {
+  for (const op of ops) {
+    expect(Array.isArray(op)).toBe(true)
+    const [verb, id, arg, value, tail] = op as unknown[]
+    if (typeof id !== 'string') throw new Error('unexpected op')
+    const current = shown[id] ?? ''
+    if (verb === 'text' && typeof value === 'string' && (arg === 'append' || arg === 'replace')) {
+      shown[id] = arg === 'append' ? current + value : value
+    } else if (verb === 'splice' && typeof arg === 'number' && typeof value === 'number' && typeof tail === 'string') {
+      for (const at of [arg, arg + value]) {
+        const code = current.charCodeAt(at)
+        expect(Number.isInteger(at) && at >= 0 && at <= current.length && !(code >= 0xdc00 && code <= 0xdfff)).toBe(true)
+      }
+      shown[id] = current.slice(0, arg) + tail + current.slice(arg + value)
+    } else if (verb === 'set' && arg !== null && typeof arg === 'object' && !Array.isArray(arg)) {
+      const text = (arg as Record<string, unknown>).text
+      if (typeof text === 'string') shown[id] = text
+      else if (text === null) shown[id] = ''
+      else throw new Error('unexpected set patch')
+    } else {
+      throw new Error(`unexpected op ${JSON.stringify(op)}`)
+    }
+  }
 }
 
 test('ACP streams partial shortcodes and applies UTF-16 splices to the source, not the image tag', () => {
@@ -47,18 +85,53 @@ test('ACP streams partial shortcodes and applies UTF-16 splices to the source, n
     ['set', 'body', { text: null }],
     ['text', 'body', 'append', 'next'],
   ], 'acp', 2)
-  expect(proxy.output(edits)).toEqual(frame([
-    ['text', 'body', 'replace', '𐐀 ' + tag],
-    ['text', 'body', 'replace', '𐐀 ' + tag + ' ok'],
-    ['text', 'body', 'replace', '𐐀 ' + tag + ' done'],
-    ['text', 'body', 'replace', '𐐀 fixed done'],
-    ['text', 'body', 'append', '!'],
-    ['set', 'body', { text: tag, stream: true }],
-    ['text', 'body', 'replace', raw + 'x'],
-    ['text', 'body', 'replace', tag],
-    ['set', 'body', { text: null }],
-    ['text', 'body', 'append', 'next'],
-  ], 'acp', 2))
+  const ops = delivered(proxy.output(edits), 2)
+  expect(ops).toHaveLength(10)
+  const shown: Record<string, string> = { body: '𐐀 :wa' }
+  const step = (index: number, expected: string) => {
+    replay(shown, [ops[index]])
+    expect(shown.body).toBe(expected)
+  }
+  step(0, '𐐀 ' + tag)
+  expect(ops[1]).toEqual(['text', 'body', 'append', ' ok'])
+  step(1, '𐐀 ' + tag + ' ok')
+  step(2, '𐐀 ' + tag + ' done')
+  step(3, '𐐀 fixed done')
+  expect(ops[4]).toEqual(['text', 'body', 'append', '!'])
+  step(4, '𐐀 fixed done!')
+  expect(ops[5]).toEqual(['set', 'body', { text: tag, stream: true }])
+  step(5, tag)
+  step(6, raw + 'x')
+  step(7, tag)
+  expect(ops[8]).toEqual(['set', 'body', { text: null }])
+  step(8, '')
+  expect(ops[9]).toEqual(['text', 'body', 'append', 'next'])
+  step(9, 'next')
+})
+
+test('multiple partial shortcodes resolve to bare Markdown destinations without HTML', () => {
+  const proxy = stream()
+  const wave = image(':wave:', `data:image/gif;base64,${gif}`)
+  const large = image(':large:', `data:image/svg+xml;base64,${svg.toString('base64')}`)
+  const initial = frame([['add', 'answer', 'main', null, {
+    id: 'answer', k: 'col', p: { role: 'omp.assistant' }, c: [md('body', ':wa', true)],
+  }]])
+  expect(proxy.output(initial)).toEqual(initial)
+  const shown: Record<string, string> = { body: ':wa' }
+  const first = delivered(proxy.output(frame([['text', 'body', 'append', 've: :la']], 'acp', 2)), 2)
+  expect(first).toHaveLength(1)
+  replay(shown, first)
+  expect(shown.body).toBe(`${wave} :la`)
+  const emitted = reassemble(proxy.output(frame([['text', 'body', 'append', 'rge:']], 'acp', 3)), 65_536)
+  expect(emitted.sf).toBe('acp')
+  expect(emitted.s).toBe(3)
+  expect(emitted.ops).toHaveLength(1)
+  replay(shown, emitted.ops)
+  const text = shown.body
+  expect(text).toBe(`${wave} ${large}`)
+  expect(text).not.toContain('<img')
+  expect(text).toMatch(/^!\[:wave:\]\(data:image\/svg\+xml,[^\s()<>]+\) !\[:large:\]\(data:image\/svg\+xml,[^\s()<>]+\)$/)
+  expect(text.replace(/!\[[^\]]+\]\([^)]*\)/g, '')).toBe(' ')
 })
 
 test('native omp expands only reply Markdown, including nested nodes and later additions', () => {
@@ -96,7 +169,7 @@ test('deletion, surface reuse, adoption, and terminal reset isolate raw state', 
   const mount = frame([reply(raw)])
   proxy.output(mount)
   proxy.output(Buffer.from(`${apc}o;{"id":"acp","adopt":true}${st}`))
-  expect(proxy.output(append)).toEqual(frame([['text', 'body', 'replace', tag + '!']], 'acp', 2))
+  expect(proxy.output(append)).toEqual(append)
   expect(proxy.output(frame([reply('other')], 's:2'))).toEqual(frame([reply('other')], 's:2'))
   for (const reset of [frame([['del', 'answer']]), Buffer.from(`${apc}x;{"id":"acp"}${st}`),
     Buffer.from(`${apc}o;{"id":"acp"}${st}`), Buffer.from('\x1bc')]) {
@@ -159,14 +232,21 @@ test('expanded frames respect hello limits and reassemble without parameter-shap
 
 test('large padded image URIs survive chunking and subsequent raw UTF-16 edits', () => {
   const proxy = stream()
-  const large = `<img src="data:image/svg+xml;base64,${svg.toString('base64')}" width="20" height="20" alt=":large:">`
+  const large = image(':large:', `data:image/svg+xml;base64,${svg.toString('base64')}`)
   const prefix = '𐐀 :large: '
   const mount = proxy.output(frame([reply(prefix + 'ok')]))
   expect(reassemble(mount, 65_536)).toEqual({ sf: 'acp', s: 1, ops: [reply(`𐐀 ${large} ok`)] })
   const edit = proxy.output(frame([['splice', 'body', prefix.length, 2, 'done']], 'acp', 2))
-  expect(reassemble(edit, 65_536)).toEqual({
-    sf: 'acp', s: 2, ops: [['text', 'body', 'replace', `𐐀 ${large} done`]],
-  })
-  const remove = frame([['splice', 'body', 3, ':large:'.length, 'fixed']], 'acp', 3)
-  expect(proxy.output(remove)).toEqual(frame([['text', 'body', 'replace', '𐐀 fixed done']], 'acp', 3))
+  expect(edit.length).toBeLessThan(1024)
+  const edited = delivered(edit, 2)
+  expect(edited).toHaveLength(1)
+  const shown: Record<string, string> = { body: `𐐀 ${large} ok` }
+  replay(shown, edited)
+  expect(shown.body).toBe(`𐐀 ${large} done`)
+  const remove = proxy.output(frame([['splice', 'body', 3, ':large:'.length, 'fixed']], 'acp', 3))
+  expect(remove.length).toBeLessThan(1024)
+  const removed = delivered(remove, 3)
+  expect(removed).toHaveLength(1)
+  replay(shown, removed)
+  expect(shown.body).toBe('𐐀 fixed done')
 })

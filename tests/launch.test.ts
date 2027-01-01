@@ -2,11 +2,13 @@ import { expect, test } from 'bun:test'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join, resolve } from 'node:path'
+import { image } from './expected-image'
 
 const launcher = resolve(import.meta.dir, '../src/launch.ts')
 const shims = resolve(import.meta.dir, '../shims')
 const svg = '<svg xmlns="http://www.w3.org/2000/svg"/>'
-const rendered = `Hi <img src="data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}" width="20" height="20" alt=":example:">`
+const exampleSrc = `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`
+const rendered = `Hi ${image(':example:', exampleSrc)}`
 
 const frame = { sf: 'acp', s: 1, ops: [
   ['add', 'reply', 'acp', null, { id: 'reply', k: 'md', p: { role: 'omp.assistant', text: 'Hi :example:' } }],

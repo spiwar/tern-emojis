@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { image } from './expected-image'
 
 const src = join(import.meta.dir, '../src')
 
@@ -9,6 +10,7 @@ test('PTY child gets Tern state and raw input, streams assistant Markdown, and r
   const dir = mkdtempSync(join(tmpdir(), 'emoji terminal '))
   try {
     const webp = 'UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA=='
+    const rendered = `Hi ${image(':wave:', `data:image/webp;base64,${webp}`)}`
     writeFileSync(join(dir, 'wave.webp'), Buffer.from(webp, 'base64'))
     const frame = { sf: 'acp', s: 1, ops: [
       ['add', 'reply', 'acp', null, { id: 'reply', k: 'md', p: { role: 'omp.assistant', text: 'Hi :wave:' } }],
@@ -46,7 +48,7 @@ test('PTY child gets Tern state and raw input, streams assistant Markdown, and r
         }
       }
       expect(await wrapper.exited, await errors).toBe(23)
-      expect(output).toContain(JSON.stringify(`Hi <img src="data:image/webp;base64,${webp}" width="20" height="20" alt=":wave:">`))
+      expect(output).toContain(JSON.stringify(rendered))
       expect(output).not.toContain('wave.webp')
     } finally {
       if (wrapper.exitCode === null) wrapper.kill()

@@ -3,6 +3,7 @@ import {mkdirSync,mkdtempSync,rmSync,symlinkSync,writeFileSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {expandEmojiMarkdown,loadEmojiPack} from '../src/emoji-pack'
+import {image} from './expected-image'
 
 const dirs:string[]=[]
 function tempDir(){
@@ -28,7 +29,14 @@ test('unset, missing, empty and invalid packs provide no expansion',()=>{
 
 const bytes=Buffer.from([0,255,254,128])
 function tag(name:string,type:string,data=bytes){
- return `<img src="data:image/${type};base64,${data.toString('base64')}" width="20" height="20" alt=":${name}:">`
+ const src=`data:image/${type};base64,${data.toString('base64')}`
+ return image(`:${name}:`,src)
+}
+
+function parseImage(markdown:string){
+ const match=/^!\[([^\]\r\n]+)\]\(([^()\s]+)\)$/.exec(markdown)
+ if(!match)throw new Error(`not a bare Markdown image: ${markdown}`)
+ return {alt:match[1],destination:match[2]}
 }
 
 test('manifest names, aliases and discovered images embed the original bytes with the matching MIME type',()=>{
@@ -61,8 +69,37 @@ test('picker names and aliases accept leading punctuation, prefer primary codes 
  expect(pack.get('_ok')?.name).toBe('_ok')
  expect(pack.has(max+'b')).toBe(false)
  for(const code of ['-a','_ok','--',max]){
-  expect(expandEmojiMarkdown(`:${code}:`,pack)).toContain(`alt=":${code}:"`)
+  const expanded=expandEmojiMarkdown(`:${code}:`,pack)
+  expect(expanded).toStartWith(`![:${code}:](`)
+  expect(expanded).toEndWith(')')
  }
+})
+
+test('rendered images are bare Markdown with 20x20 SVG wrappers around the exact source bytes',()=>{
+ const dir=tempDir()
+ const data=Buffer.from([0,255,254,128,43,47,61])
+ writeFileSync(join(dir,'spicy.png'),data)
+ manifest(dir,{spicy:{file:'spicy.png',aliases:['hot']}})
+ const pack=loadEmojiPack(dir)!
+ const expected=tag('spicy','png',data)
+ const expanded=expandEmojiMarkdown('(:spicy:), :hot:! :spicy:',pack)
+ expect(expanded).toBe('('+expected+'), '+tag('hot','png',data)+'! '+expected)
+ const rendered=[...expanded.matchAll(/!\[[^\]\r\n]+\]\([^()\s]+\)/g)].map(match=>match[0])
+ expect(rendered).toHaveLength(3)
+ for(const [index,image] of rendered.entries()){
+  const {alt,destination}=parseImage(image)
+  expect(alt).toBe(index===1?':hot:':':spicy:')
+  expect(destination).toStartWith('data:image/svg+xml,')
+  expect(destination).not.toMatch(/[\s<>"]/)
+  const svg=decodeURIComponent(destination.slice('data:image/svg+xml,'.length))
+  expect(svg).toMatch(/^<svg\b[^>]*\bwidth="20"[^>]*\bheight="20"[^>]*>/)
+  expect(svg).toMatch(/<image\b[^>]*\bwidth="20"[^>]*\bheight="20"[^>]*\/>/)
+  const href=/<image\b[^>]*\bhref="([^"]+)"/.exec(svg)?.[1]
+  expect(href).toBe(`data:image/png;base64,${data.toString('base64')}`)
+  expect(Buffer.from(href!.slice(href!.indexOf(',')+1),'base64')).toEqual(data)
+  expect(expandEmojiMarkdown(image,pack)).toBe(image)
+ }
+ expect(expandEmojiMarkdown(expanded,pack)).toBe(expanded)
 })
 
 test('only existing image files beneath the real pack directory are accepted',()=>{
@@ -176,7 +213,8 @@ test('only standalone shortcodes in prose expand across Markdown and HTML bounda
  ].join('\n')
  expect(expandEmojiMarkdown(protectedText,pack)).toBe(protectedText)
  const tag=expandEmojiMarkdown(':win:',pack)
- expect(tag).toStartWith('<img ')
+ expect(tag).toStartWith('![:win:](data:image/svg+xml,')
+ expect(tag).toEndWith(')')
  expect(expandEmojiMarkdown(':win:\n'+protectedText+'\n**:win:**',pack)).toBe(tag+'\n'+protectedText+'\n**'+tag+'**')
  expect(expandEmojiMarkdown('~~~\n:win:',pack)).toBe('~~~\n:win:')
 })
