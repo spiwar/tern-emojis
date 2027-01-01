@@ -96,7 +96,7 @@ def static_svg(data):
 
 
 def valid_image(ext, data):
-    if ext == 'png':
+    if ext in ('png', 'apng'):
         return len(data) >= 33 and data.startswith(b'\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR')
     if ext == 'gif':
         return len(data) >= 13 and data.startswith((b'GIF87a', b'GIF89a'))

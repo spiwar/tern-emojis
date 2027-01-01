@@ -42,12 +42,13 @@ local tern = {
             return content
         end,
     },
-    process = { run = function(_, callback) callback({status = 0}) end },
+    process = { run = function(args, opts, cb) local callback = cb or opts; callback({status = 0, stdout = ''}) end },
     ui = {
         text = function(label) return label end,
         span = function(label) return label end,
         md = function(value) return value end,
         el = function(tag, props) return {tag=tag, props=props} end,
+        node = function(kind, props, children) return {kind=kind, props=props or {}, children=children or {}} end,
         button = function(label, props) table.insert(buttonProps, {label=label, props=props or {}}); return label end,
         col = function(items) return items end,
         row = function(items) return items end,
@@ -82,6 +83,36 @@ local function flatten(items)
         end
     end
     return out
+end
+local function findNodes(items, kind, out)
+    out = out or {}
+    for _, item in ipairs(items) do
+        if type(item) == 'table' then
+            if item.kind ~= nil then
+                if item.kind == kind then table.insert(out, item) end
+                findNodes(item.children or {}, kind, out)
+            else
+                findNodes(item, kind, out)
+            end
+        end
+    end
+    return out
+end
+local preps = {}
+local function capturePreps()
+    preps = {}
+    tern.process.run = function(args, opts, cb)
+        local callback = cb or opts
+        if args[1] == binary and args[2] == 'run' then
+            table.insert(preps, {args = args, opts = cb and opts or {}, cb = callback})
+        else
+            callback({status = 0, stdout = ''})
+        end
+    end
+end
+local function warmPrep(index, hex)
+    dirs[data .. '/cache/' .. hex] = {}
+    preps[index].cb({status = 0, stdout = hex .. '\n'})
 end
 local function buttonFor(role)
     for i = #buttonProps, 1, -1 do
@@ -630,6 +661,16 @@ test("a per-spawn absolute pack override controls that launch's guidance", () =>
     setManifest('/Other Pack', {wave = {file = 'wave.png', meaning = 'hello there'}})
 `));
 
+test("an existing orchestration writer gets the template location without a second wrapper", () => run(String.raw`
+    local args = {'run', '/orch/cli.ts', 'tsp-wrap', '--', 'omp'}
+    local s = spawn(binary, args, {TERN_ORCH_TSP_WRAPPED = '1', TERN_EMOJI_GUIDANCE = 'existing'})
+    assert(s.program == binary and s.args == args and not s.env.TERN_PATH_PREPEND)
+    assert(s.env.TERN_EMOJI_LAUNCHER == install .. '/src/launch.ts')
+    assert(s.env.TERN_EMOJI_PACK == data .. '/emojis' and s.env.TERN_EMOJI_GUIDANCE == 'existing')
+    inherited.TERN_ORCH_TSP_WRAPPED = '1'
+    assert(spawn('omp').env.TERN_EMOJI_LAUNCHER == s.env.TERN_EMOJI_LAUNCHER)
+`));
+
 test("disabled and unrelated programs receive no prompt text and do not read the pack", () => run(String.raw`
     local base = spawn('omp').env.TERN_EMOJI_GUIDANCE
     assert(contains(base, ':smile: (looks good)'))
@@ -684,4 +725,318 @@ test("guidance keeps the shared prompt guard and excludes pack paths in both mod
     assert(expressive ~= default)
 `, String.raw`
     addSmile()
+`));
+
+test("startup preparation falls back to the original pack until a warm shadow serves eligible launches", () => run(String.raw`
+    local personal = data .. '/emojis'
+    local hex = string.rep('a', 64)
+    local warm = data .. '/cache/' .. hex
+    assert(#preps == 1)
+    same(preps[1].args, {binary, 'run', install .. '/dist/prepare.js', personal, data .. '/cache'})
+    assert(preps[1].opts.timeout_ms == 120000)
+    assert(spawn('omp').env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 1)
+    warmPrep(1, hex)
+    local direct = spawn('omp')
+    assert(direct.env.TERN_EMOJI_PACK == warm)
+    assert(contains(direct.env.TERN_EMOJI_GUIDANCE, ':smile: (looks good)'))
+    assert(not contains(direct.env.TERN_EMOJI_GUIDANCE, '/cache/'))
+    local shell = spawn('/bin/bash', {'-l'})
+    assert(shell.env.TERN_EMOJI_PACK == warm)
+    assert(shell.env.TERN_EMOJI_GUIDANCE == direct.env.TERN_EMOJI_GUIDANCE)
+    assert(spawn('tern', {'acp', '--typed=claude'}).env.TERN_EMOJI_PACK == warm)
+    local delegated = spawn(binary, {'run', '/orch/cli.ts', 'tsp-wrap', '--', 'omp'}, {TERN_ORCH_TSP_WRAPPED = '1'})
+    assert(delegated.env.TERN_EMOJI_PACK == warm)
+    assert(delegated.env.TERN_EMOJI_LAUNCHER == install .. '/src/launch.ts')
+    assert(spawn('other').env.TERN_EMOJI_PACK == personal)
+    assert(spawn('omp', {'--version'}).env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 1)
+    local state = picker.init()
+    assert(state.path == personal)
+    local opened
+    tern.process.run = function(args, opts, cb) local callback = cb or opts; opened = args; callback({status = 0, stdout = ''}) end
+    picker.event(state, {ev = 'action', act = 'folder'}, {toast = function() end})
+    same(opened, {'xdg-open', personal})
+`, String.raw`
+    capturePreps()
+    addSmile()
+`));
+
+test("explicit per-spawn pack overrides pass through unless they name the warmed pack", () => run(String.raw`
+    local personal = data .. '/emojis'
+    local hex = string.rep('a', 64)
+    local warm = data .. '/cache/' .. hex
+    warmPrep(1, hex)
+    local other = spawn('omp', {}, {TERN_EMOJI_PACK = '/Other Pack'})
+    assert(other.env.TERN_EMOJI_PACK == '/Other Pack')
+    assert(contains(other.env.TERN_EMOJI_GUIDANCE, ':wave: (hello there)'))
+    assert(spawn('omp', {}, {TERN_EMOJI_PACK = personal}).env.TERN_EMOJI_PACK == warm)
+    assert(spawn('omp', {}, {TERN_EMOJI_PACK = 'relative'}).env.TERN_EMOJI_PACK == warm)
+    local shell = spawn('/bin/bash', {'-l'}, {TERN_EMOJI_PACK = '/Other Pack'})
+    assert(shell.env.TERN_EMOJI_PACK == '/Other Pack')
+    assert(contains(shell.env.TERN_EMOJI_GUIDANCE, ':wave: (hello there)'))
+    assert(spawn('omp').env.TERN_EMOJI_PACK == warm)
+    assert(#preps == 1)
+`, String.raw`
+    capturePreps()
+    addSmile()
+    dirs['/Other Pack'] = {'wave.png', 'emojis.json'}
+    setManifest('/Other Pack', {wave = {file = 'wave.png', meaning = 'hello there'}})
+`));
+
+test("failed, invalid or missing cache results keep the original pack until a valid shadow exists", () => run(String.raw`
+    local personal = data .. '/emojis'
+    local hex = string.rep('a', 64)
+    local state = picker.init()
+    local cx = {render = function() end, toast = function() end}
+    local function refreshPrep()
+        picker.event(state, {ev = 'action', act = 'refresh'}, cx)
+        return preps[#preps]
+    end
+    local function original()
+        assert(spawn('omp').env.TERN_EMOJI_PACK == personal)
+    end
+    assert(#preps == 1)
+    original()
+    preps[1].cb({status = 1, stdout = hex .. '\n'})
+    original()
+    refreshPrep().cb({status = 0, timed_out = true, stdout = hex .. '\n'})
+    original()
+    refreshPrep().cb({status = 0, stdout = ''})
+    original()
+    refreshPrep().cb({status = 0, stdout = string.rep('a', 63) .. '\n'})
+    original()
+    refreshPrep().cb({status = 0, stdout = string.rep('A', 64) .. '\n'})
+    original()
+    refreshPrep().cb({status = 0, stdout = string.rep('g', 64) .. '\n'})
+    original()
+    refreshPrep().cb({status = 0, stdout = hex .. '\n'})
+    original()
+    dirs[data .. '/cache/' .. hex] = {}
+    refreshPrep().cb({status = 0, stdout = '  ' .. hex .. '\r\n'})
+    assert(spawn('omp').env.TERN_EMOJI_PACK == data .. '/cache/' .. hex)
+`, String.raw`
+    capturePreps()
+    addSmile()
+`));
+
+test("Refresh after edits clears the warm shadow and a stale result after switching packs is ignored", () => run(String.raw`
+    local personal = data .. '/emojis'
+    local packs = data .. '/packs'
+    local dir = packs .. '/Reactions'
+    local hex1 = string.rep('a', 64)
+    local hex2 = string.rep('b', 64)
+    warmPrep(1, hex1)
+    assert(spawn('omp').env.TERN_EMOJI_PACK == data .. '/cache/' .. hex1)
+    dirs[personal] = {'smile.webp', 'neo.png', 'emojis.json'}
+    local state = picker.init()
+    local cx = {render = function() end, toast = function() end}
+    picker.event(state, {ev = 'action', act = 'refresh'}, cx)
+    assert(spawn('omp').env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 2)
+    same(preps[2].args, {binary, 'run', install .. '/dist/prepare.js', personal, data .. '/cache'})
+    warmPrep(2, hex2)
+    assert(spawn('omp').env.TERN_EMOJI_PACK == data .. '/cache/' .. hex2)
+    assert(contains(spawn('omp').env.TERN_EMOJI_GUIDANCE, ':neo:'))
+    picker.event(state, {ev = 'action', act = 'manage'}, cx)
+    picker.event(state, {ev = 'action', act = 'enable', value = 'Reactions'}, cx)
+    assert(settings.activePack == 'Reactions')
+    assert(spawn('omp').env.TERN_EMOJI_PACK == dir)
+    assert(#preps == 3)
+    same(preps[3].args, {binary, 'run', install .. '/dist/prepare.js', dir, data .. '/cache'})
+    picker.event(state, {ev = 'action', act = 'manage'}, cx)
+    picker.event(state, {ev = 'action', act = 'disable', value = 'Reactions'}, cx)
+    assert(not settings.activePack)
+    assert(#preps == 4)
+    local hexR = string.rep('c', 64)
+    dirs[data .. '/cache/' .. hexR] = {}
+    preps[3].cb({status = 0, stdout = hexR .. '\n'})
+    assert(spawn('omp').env.TERN_EMOJI_PACK == personal)
+    local hexP = string.rep('d', 64)
+    warmPrep(4, hexP)
+    assert(spawn('omp').env.TERN_EMOJI_PACK == data .. '/cache/' .. hexP)
+`, String.raw`
+    capturePreps()
+    addSmile()
+    local packs = data .. '/packs'
+    local dir = packs .. '/Reactions'
+    dirs[packs] = {'Reactions'}
+    dirs[dir] = {'smile.png', 'emojis.json'}
+    setManifest(dir, {smile = {file = 'smile.png', meaning = 'grin'}})
+    dirs[dir .. '/.tern-emojis-pack'] = {}
+`));
+
+test("a spawn after pack edits falls back to the original and auto-warms once", () => run(String.raw`
+    local personal = data .. '/emojis'
+    local hex1 = string.rep('a', 64)
+    local hex2 = string.rep('b', 64)
+    warmPrep(1, hex1)
+    assert(spawn('omp').env.TERN_EMOJI_PACK == data .. '/cache/' .. hex1)
+    dirs[personal] = {'smile.webp', 'neo.png', 'emojis.json'}
+    assert(spawn('omp').env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 2)
+    same(preps[2].args, {binary, 'run', install .. '/dist/prepare.js', personal, data .. '/cache'})
+    assert(spawn('omp').env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 2)
+    assert(spawn('other').env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 2)
+    preps[2].cb({status = 1, stderr = 'boom\n'})
+    assert(spawn('omp').env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 2)
+    local state = picker.init()
+    local cx = {render = function() end, toast = function() end}
+    picker.event(state, {ev = 'action', act = 'refresh'}, cx)
+    assert(#preps == 3)
+    warmPrep(3, hex2)
+    assert(spawn('omp').env.TERN_EMOJI_PACK == data .. '/cache/' .. hex2)
+`, String.raw`
+    capturePreps()
+    addSmile()
+`));
+
+test("animated formats preview natively from original bytes while svg and jpg keep data-URI markdown", () => run(String.raw`
+    local personal = data .. '/emojis'
+    local state = picker.init()
+    local codes = {}
+    for _, row in ipairs(state.rows) do table.insert(codes, row.code) end
+    same(codes, {'dance', 'photo', 'pic', 'vector', 'wave'})
+    assert(state.path == personal)
+    local log = {}
+    local cx = {
+        blob = function(_, bytes, mime) table.insert(log, {bytes = bytes, mime = mime}); return 'blob' .. #log end,
+        render = function() end,
+        toast = function() end,
+    }
+    local view = picker.view(state, cx)
+    local images = findNodes(view.main, 'image')
+    assert(#images == 3)
+    assert(images[1].props.w == 48 and images[1].props.h == 48 and images[1].props.blob == 'blob1')
+    assert(images[2].props.blob == 'blob2' and images[3].props.blob == 'blob3')
+    assert(#log == 3)
+    assert(log[1].bytes == 'apng-bytes' and log[1].mime == 'image/png')
+    assert(log[2].bytes == 'png-bytes' and log[2].mime == 'image/png')
+    assert(log[3].bytes == 'gif-bytes' and log[3].mime == 'image/gif')
+    local text = table.concat(flatten(view.main), ' ')
+    assert(contains(text, 'data:image/svg+xml'))
+    assert(contains(text, 'data:image/jpeg'))
+    local plain = picker.view(state)
+    assert(#findNodes(plain.main, 'image') == 0)
+    assert(contains(table.concat(flatten(plain.main), ' '), 'data:image/png'))
+`, String.raw`
+    local personal = data .. '/emojis'
+    dirs[personal] = {'dance.apng', 'wave.gif', 'pic.png', 'vector.svg', 'photo.jpg', 'emojis.json'}
+    files[personal .. '/dance.apng'] = 'apng-bytes'
+    files[personal .. '/wave.gif'] = 'gif-bytes'
+    files[personal .. '/pic.png'] = 'png-bytes'
+    files[personal .. '/vector.svg'] = 'svg-bytes'
+    files[personal .. '/photo.jpg'] = 'jpg-bytes'
+    setManifest(personal, {
+        dance = {file = 'dance.apng', meaning = 'moves'},
+        wave = {file = 'wave.gif'},
+        pic = {file = 'pic.png'},
+        vector = {file = 'vector.svg'},
+        photo = {file = 'photo.jpg'},
+    })
+`));
+
+test("a deleted warm shadow falls back to the original and unrelated invocations never see the cache", () => run(String.raw`
+    local personal = data .. '/emojis'
+    local hex1 = string.rep('a', 64)
+    local hex2 = string.rep('b', 64)
+    local warm = data .. '/cache/' .. hex1
+    warmPrep(1, hex1)
+    assert(spawn('omp').env.TERN_EMOJI_PACK == warm)
+    assert(spawn('git', {'status'}).env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 1)
+    dirs[warm] = nil
+    assert(spawn('omp').env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 2)
+    same(preps[2].args, {binary, 'run', install .. '/dist/prepare.js', personal, data .. '/cache'})
+    assert(spawn('omp').env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 2)
+    preps[2].cb({status = 1, stderr = 'boom\n'})
+    assert(spawn('omp').env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 2)
+    local state = picker.init()
+    local cx = {render = function() end, toast = function() end}
+    picker.event(state, {ev = 'action', act = 'refresh'}, cx)
+    assert(#preps == 3)
+    warmPrep(3, hex2)
+    assert(spawn('omp').env.TERN_EMOJI_PACK == data .. '/cache/' .. hex2)
+`, String.raw`
+    capturePreps()
+    addSmile()
+`));
+
+test("a removed source filename bypasses the stale shadow and triggers one warm", () => run(String.raw`
+    local personal = data .. '/emojis'
+    local hex1 = string.rep('a', 64)
+    local hex2 = string.rep('b', 64)
+    warmPrep(1, hex1)
+    assert(spawn('omp').env.TERN_EMOJI_PACK == data .. '/cache/' .. hex1)
+    dirs[personal] = {'smile.webp', 'emojis.json'}
+    assert(spawn('omp').env.TERN_EMOJI_PACK == personal)
+    assert(#preps == 2)
+    assert(not contains(spawn('omp').env.TERN_EMOJI_GUIDANCE, ':neo:'))
+    warmPrep(2, hex2)
+    assert(spawn('omp').env.TERN_EMOJI_PACK == data .. '/cache/' .. hex2)
+`, String.raw`
+    capturePreps()
+    local personal = data .. '/emojis'
+    dirs[personal] = {'smile.webp', 'neo.png', 'emojis.json'}
+    setManifest(personal, {
+        smile = {file = 'smile.webp', meaning = 'looks good'},
+        neo = {file = 'neo.png', meaning = 'new'},
+    })
+`));
+
+test("the new-chat notice awaits the prepare callback and falls back on failure", () => run(String.raw`
+    local dir = data .. '/packs/Reactions'
+    local hex = string.rep('a', 64)
+    local state = picker.init()
+    local cx = {render = function() end, toast = function() end}
+    picker.event(state, {ev = 'action', act = 'manage'}, cx)
+    picker.event(state, {ev = 'action', act = 'enable', value = 'Reactions'}, cx)
+    assert(settings.activePack == 'Reactions')
+    assert(not state.notice)
+    assert(#preps == 2)
+    same(preps[2].args, {binary, 'run', install .. '/dist/prepare.js', dir, data .. '/cache'})
+    assert(spawn('omp').env.TERN_EMOJI_PACK == dir)
+    dirs[data .. '/cache/' .. hex] = {}
+    preps[2].cb({status = 0, stdout = hex .. '\n'})
+    assert(state.notice == 'Open a new chat to use this selection.')
+    assert(spawn('omp').env.TERN_EMOJI_PACK == data .. '/cache/' .. hex)
+    state.notice = nil
+    picker.event(state, {ev = 'action', act = 'manage'}, cx)
+    picker.event(state, {ev = 'action', act = 'disable', value = 'Reactions'}, cx)
+    assert(#preps == 3)
+    preps[3].cb({status = 1, stderr = 'boom\n'})
+    assert(state.notice == 'Open a new chat to use this selection.')
+    assert(spawn('omp').env.TERN_EMOJI_PACK == data .. '/emojis')
+    state.notice = nil
+    picker.event(state, {ev = 'action', act = 'manage'}, cx)
+    picker.event(state, {ev = 'action', act = 'enable', value = 'Reactions'}, cx)
+    assert(#preps == 4)
+    picker.event(state, {ev = 'action', act = 'manage'}, cx)
+    picker.event(state, {ev = 'action', act = 'disable', value = 'Reactions'}, cx)
+    assert(#preps == 5)
+    preps[4].cb({status = 0, stdout = string.rep('b', 64) .. '\n'})
+    assert(not state.notice)
+    state.busy = 'busy'
+    preps[5].cb({status = 1, stderr = 'boom\n'})
+    assert(not state.notice)
+    state.busy = nil
+    tern.process.run = function() error('missing api') end
+    picker.event(state, {ev = 'action', act = 'manage'}, cx)
+    picker.event(state, {ev = 'action', act = 'enable', value = 'Reactions'}, cx)
+    assert(state.notice == 'Open a new chat to use this selection.')
+    assert(spawn('omp').env.TERN_EMOJI_PACK == dir)
+`, String.raw`
+    capturePreps()
+    addSmile()
+    local dir = data .. '/packs/Reactions'
+    dirs[data .. '/packs'] = {'Reactions'}
+    dirs[dir] = {'smile.png', 'emojis.json'}
+    setManifest(dir, {smile = {file = 'smile.png', meaning = 'grin'}})
+    dirs[dir .. '/.tern-emojis-pack'] = {}
 `));

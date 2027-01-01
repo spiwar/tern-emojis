@@ -14,7 +14,7 @@ MAX_BYTES = 32 * 1024 * 1024
 MAX_IMAGE = 512 * 1024
 MAX_MANIFEST = 1024 * 1024
 MAX_IMAGES = 512
-IMAGE = re.compile(r".+\.(?:jpe?g|webp|png|gif|svg)", re.ASCII | re.IGNORECASE | re.DOTALL)
+IMAGE = re.compile(r".+\.(?:jpe?g|webp|png|apng|gif|svg)", re.ASCII | re.IGNORECASE | re.DOTALL)
 GITHUB = re.compile(
     r"https://github\.com/([a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?)/([a-z0-9_.-]{1,100})/?",
     re.ASCII | re.IGNORECASE,

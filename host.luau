@@ -63,6 +63,49 @@ elseif not windows then
 	end)
 end
 
+local cache = tern.plugin.data .. "/cache"
+local shadow, shadowPack, shadowFiles, generation = nil, nil, nil, 0
+
+local function listFiles(pack)
+	local ok, names = pcall(fs.list, pack)
+	if not ok then return nil end
+	table.sort(names)
+	return table.concat(names, "\n")
+end
+
+local function warm(pack, done)
+	shadow, shadowPack, shadowFiles = nil, nil, nil
+	generation += 1
+	local gen = generation
+	if not bun then
+		if done then done() end
+		return
+	end
+	local ok = pcall(tern.process.run, { bun, "run", root .. "/dist/prepare.js", pack, cache }, { timeout_ms = 120000 }, function(result)
+		if gen ~= generation or pack ~= packPath() then return end
+		if not result.timed_out and result.status == 0 then
+			local hex = string.match(result.stdout or "", "^%s*(.-)%s*$")
+			if #hex == 64 and string.match(hex, "^[0-9a-f]+$") then
+				local dir = cache .. "/" .. hex
+				if fs.exists(dir) then
+					shadow, shadowPack, shadowFiles = dir, pack, listFiles(pack)
+				end
+			end
+		end
+		if done then done() end
+	end)
+	if not ok and done then done() end
+end
+
+local function shared(pack)
+	if not shadow or pack ~= shadowPack then return pack end
+	if fs.exists(shadow) and listFiles(pack) == shadowFiles then return shadow end
+	warm(pack)
+	return pack
+end
+
+warm(packPath())
+
 local function disabled(env)
 	return not bun or (env.TERN_TSP or tern.getenv("TERN_TSP")) == "0"
 		or (env.TERN_EMOJI_WRAPPED or tern.getenv("TERN_EMOJI_WRAPPED")) == "1"
@@ -229,7 +272,7 @@ local function route(program, args, env, session)
 	return wrapped
 end
 
-local formats = { webp = true, png = true, svg = true, jpg = true, jpeg = true, gif = true }
+local formats = { webp = true, png = true, svg = true, jpg = true, jpeg = true, gif = true, apng = true }
 local function valid(code)
 	return type(code) == "string" and #code >= 2 and #code <= 32 and string.match(code, "^[a-z0-9_-]+$") ~= nil
 end
@@ -348,11 +391,15 @@ tern.on("spawn", function(spec)
 		shell = not wrapped and shellKind(spec.program)
 	end
 	if off or (not wrapped and not shell and args[2] ~= launcher) then
-		if (env.TERN_ORCH_TSP_WRAPPED or tern.getenv("TERN_ORCH_TSP_WRAPPED")) ~= "1" then
+		if (env.TERN_ORCH_TSP_WRAPPED or tern.getenv("TERN_ORCH_TSP_WRAPPED")) == "1" then
+			env.TERN_EMOJI_LAUNCHER = launcher
+			env.TERN_EMOJI_PACK = shared(pack)
+		else
 			env.TERN_EMOJI_GUIDANCE = ""
 		end
 		return spec
 	end
+	env.TERN_EMOJI_PACK = shared(pack)
 	env.TERN_EMOJI_GUIDANCE = emojiGuidance(pack, emojiMode)
 	env.TERN_EMOJI_BUN = bun
 	env.TERN_EMOJI_LAUNCHER = launcher
@@ -442,7 +489,12 @@ local function selectPack(state, cx, name)
 		return
 	end
 	active = name
-	refresh(state, cx, "Open a new chat to use this selection.")
+	refresh(state, cx)
+	warm(packPath(), function()
+		if state.name ~= active or state.busy or state.source or state.managing or state.remove then return end
+		state.notice = "Open a new chat to use this selection."
+		pcall(function() cx:render() end)
+	end)
 end
 
 local modeDescriptions = {
@@ -546,10 +598,21 @@ local function runHelper(state, cx, operation, value)
 	if not ok then fail("Python 3 is required. " .. tostring(err)) end
 end
 
+local blobFormats = { gif = true, webp = true, png = true, apng = true }
+local function preview(cx, bytes, ext, code)
+	local mime = if ext == "svg" then "svg+xml" elseif ext == "jpg" then "jpeg" elseif ext == "apng" then "png" else ext
+	if blobFormats[ext] and cx and cx.blob and ui.node then
+		local ok, node = pcall(function() return ui.node("image", { blob = cx:blob(bytes, "image/" .. mime), w = 48, h = 48 }) end)
+		if ok and node then return node end
+	end
+	local src = "data:image/" .. mime .. ";base64," .. tern.base64.encode(bytes)
+	return ui.md('<img src="' .. src .. '" width="48" height="48" alt=":' .. code .. ':">')
+end
+
 local pageSize = 12
 tern.block.define("picker", {
 	init = catalog,
-	view = function(state)
+	view = function(state, cx)
 		if state.busy then return { main = ui.col({ ui.text(state.busy) }) } end
 		if state.remove then
 			return { main = ui.col({
@@ -583,15 +646,13 @@ tern.block.define("picker", {
 			local ok, bytes = pcall(fs.read, path, 524288)
 			if ok then
 				local ext = string.lower(string.match(row.file, "%.(%a+)$"))
-				local mime = if ext == "svg" then "svg+xml" elseif ext == "jpg" then "jpeg" else ext
-				local src = "data:image/" .. mime .. ";base64," .. tern.base64.encode(bytes)
 				local buttons = {}
 				for _, code in row.labels do
 					table.insert(buttons, button(":" .. code .. ":", "copy=" .. code))
 				end
 				local details = { ui.row(buttons) }
 				if row.meaning then table.insert(details, ui.text(row.meaning)) end
-				table.insert(parts, ui.row({ ui.md('<img src="' .. src .. '" width="48" height="48" alt=":' .. row.code .. ':">'), ui.col(details) }))
+				table.insert(parts, ui.row({ preview(cx, bytes, ext, row.code), ui.col(details) }))
 			else
 				table.insert(parts, ui.text(row.file .. ": preview unavailable (regular files up to 512 KiB)"))
 			end
@@ -619,7 +680,10 @@ tern.block.define("picker", {
 		elseif ev.act == "manage" then
 			state.managing = true
 			cx:render()
-		elseif ev.act == "refresh" or ev.act == "back" or ev.act == "escape" then
+		elseif ev.act == "refresh" then
+			refresh(state, cx)
+			warm(packPath())
+		elseif ev.act == "back" or ev.act == "escape" then
 			refresh(state, cx)
 		elseif state.remove then
 			if ev.act == "uninstall" then

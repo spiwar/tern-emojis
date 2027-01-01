@@ -6,6 +6,7 @@ NVIDIA Corporation/
 /emojis.json
 *.webp
 *.png
+*.apng
 *.jpg
 *.jpeg
 *.gif

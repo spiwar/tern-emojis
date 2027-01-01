@@ -9,6 +9,7 @@ const python = process.env.TERN_EMOJI_PYTHON || (process.platform === 'win32' ? 
 const interpreter = /[\\/]py\.exe$/i.test(python) ? [python, '-3', '-I'] : [python, '-I']
 const installer = join(import.meta.dir, '../src/install-pack.py')
 const webp = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64')
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
 const dirs: string[] = []
 
 afterEach(() => {
@@ -59,6 +60,21 @@ test('installs a flat folder with safe metadata and working renderer aliases, wi
   expect(readdirSync(root)).toEqual(['My-pack'])
 })
 
+test('installs a valid .apng as PNG with manifest aliases and image/png rendering', () => {
+  const { source, root, success } = fixture()
+  writeFileSync(join(source, 'dance.apng'), png)
+  writeFileSync(join(source, 'emojis.json'), JSON.stringify({
+    groove: { file: 'dance.apng', aliases: ['move'] },
+  }))
+  expect(success(source)).toBe('My-pack')
+  const loaded = loadEmojiPack(join(root, 'My-pack'))!
+  expect([...loaded.keys()].sort()).toEqual(['groove', 'move', 'wave'])
+  expect(expandEmojiMarkdown(':groove: :move:', loaded)).toBe(
+    [image(':groove:', `data:image/png;base64,${png.toString('base64')}`),
+     image(':move:', `data:image/png;base64,${png.toString('base64')}`)].join(' '),
+  )
+})
+
 test('installs a wrapped ZIP using its basename and discovers image-only codes', () => {
   const { dir, root, source, success } = fixture()
   const zip = join(dir, 'friends.zip')
@@ -102,7 +118,7 @@ test('rejects mismatched signatures, active SVG and conflicting filename codes',
   const { root, source, reject } = fixture()
   mkdirSync(root)
   for (const [file, data] of [
-    ['fake.png', webp], ['fake.gif', 'GIF89a'], ['fake.webp', 'RIFF1234WEBP'], ['fake.jpg', 'not an image'],
+    ['fake.png', webp], ['fake.apng', webp], ['fake.gif', 'GIF89a'], ['fake.webp', 'RIFF1234WEBP'], ['fake.jpg', 'not an image'],
     ['fake.svg', '<svg><script>alert(1)</script></svg>'], ['fake.svg', '<svg onload="alert(1)"/>'],
     ['fake.svg', '<!DOCTYPE svg><svg/>'], ['wave.svg', '<svg/>'],
   ] as const) {

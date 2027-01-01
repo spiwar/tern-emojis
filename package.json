@@ -4,11 +4,13 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "build:motion": "bun scripts/build-motion.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {
     "@types/bun": "^1.2.0",
+    "imagescript": "4.6.0",
     "luau-web": "1.5.1",
     "typescript": "^5.7.0"
   }

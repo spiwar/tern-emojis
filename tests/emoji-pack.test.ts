@@ -57,6 +57,16 @@ test('manifest names, aliases and discovered images embed the original bytes wit
  }
 })
 
+test('.apng files embed as image/png across discovery, manifest and aliases',()=>{
+ const dir=tempDir()
+ writeFileSync(join(dir,'dance.apng'),bytes)
+ writeFileSync(join(dir,'still.apng'),bytes)
+ manifest(dir,{groove:{file:'dance.apng',aliases:['move']}})
+ const pack=loadEmojiPack(dir)!
+ expect([...pack.keys()].sort()).toEqual(['groove','move','still'])
+ expect(expandEmojiMarkdown(':groove: :move: :still:',pack)).toBe([tag('groove','png'),tag('move','png'),tag('still','png')].join(' '))
+})
+
 test('picker names and aliases accept leading punctuation, prefer primary codes and stop at 32 characters',()=>{
  const dir=tempDir(),max='a'.repeat(32)
  for(const file of ['_ok.png','first.gif','last.jpg'])writeFileSync(join(dir,file),bytes)

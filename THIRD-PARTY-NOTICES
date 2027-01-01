@@ -21,3 +21,9 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+Animated emoji atlases are generated with ImageScript 4.6.0
+(https://github.com/imagescript/ImageScript), bundled into dist/prepare.js by
+bun run build:motion. The build copies the imagescript package's LICENSE,
+THIRD_PARTY_NOTICES.md and licenses/ directory into dist/licenses/imagescript;
+see those files for its MIT license and third-party notices.

@@ -6,7 +6,7 @@ type Emoji={name:string;path:string;meaning?:string}
 export type EmojiPack=ReadonlyMap<string,Emoji>
 
 const shortcode=/^[a-z0-9_-]{2,32}$/
-const image=/\.(?:webp|png|svg|jpe?g|gif)$/i
+const image=/\.(?:webp|png|apng|svg|jpe?g|gif)$/i
 const maxImageBytes=512*1024
 const maxTagBytes=1024*1024
 const [imagePrefix,imageSuffixStart,imageSuffixEnd]=template.split(/\{token\}|\{src\}/)
@@ -89,7 +89,7 @@ function readImage(root:string,path:string){
    }
    if(fstatSync(fd).size!==bytes.length)return null
    const ext=extname(path).slice(1).toLowerCase()
-   const mime=ext==='svg'?'svg+xml':ext==='jpg'?'jpeg':ext
+   const mime=ext==='svg'?'svg+xml':ext==='jpg'?'jpeg':ext==='apng'?'png':ext
    return `data:image/${mime};base64,${bytes.toString('base64')}`
   }finally{closeSync(fd)}
  }catch{return null}
